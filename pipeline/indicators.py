@@ -112,6 +112,16 @@ def market_summary(history: pd.DataFrame) -> dict | None:
     }
 
 
+def industry_summary(snapshot: pd.DataFrame, min_count: int = 3) -> list[dict]:
+    """依產業彙整家數與今日平均漲跌幅（%），由強到弱；家數少於 min_count 的產業不列入（避免單一股票代表整個族群）。"""
+    if "industry" not in snapshot or "change_pct" not in snapshot:
+        return []
+    df = snapshot.dropna(subset=["industry", "change_pct"])
+    g = df.groupby("industry")["change_pct"].agg(["count", "mean"])
+    g = g[g["count"] >= min_count].sort_values("mean", ascending=False)
+    return [{"name": n, "count": int(r["count"]), "avg": round(float(r["mean"]), 2)} for n, r in g.iterrows()]
+
+
 def latest_indicators(history: pd.DataFrame) -> pd.DataFrame:
     """回傳每支「最新交易日有成交」的股票一列：代號、名稱、市場、收盤價 + 各項指標。"""
     latest_day = history["date"].max()

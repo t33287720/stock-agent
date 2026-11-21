@@ -219,3 +219,47 @@ def tpex_exdiv() -> dict[str, dict]:
         if is_stock(code) and iso and kind:
             out[code] = {"date": iso, "kind": kind, "amount": _num(item.get(k_amt)) if k_amt else None}
     return out
+
+
+# 公司基本資料的「產業別」代碼 → 名稱（證交所／櫃買中心共用）
+INDUSTRY_NAMES = {
+    "01": "水泥工業", "02": "食品工業", "03": "塑膠工業", "04": "紡織纖維", "05": "電機機械",
+    "06": "電器電纜", "08": "玻璃陶瓷", "09": "造紙工業", "10": "鋼鐵工業", "11": "橡膠工業",
+    "12": "汽車工業", "14": "建材營造", "15": "航運業", "16": "觀光餐旅", "17": "金融保險",
+    "18": "貿易百貨", "19": "綜合", "20": "其他", "21": "化學工業", "22": "生技醫療",
+    "23": "油電燃氣", "24": "半導體業", "25": "電腦及週邊設備", "26": "光電業", "27": "通信網路業",
+    "28": "電子零組件", "29": "電子通路業", "30": "資訊服務業", "31": "其他電子業", "35": "文化創意業",
+    "36": "運動休閒", "37": "居家生活", "38": "其他", "91": "存託憑證",
+}
+
+
+def industry_name(raw) -> str | None:
+    """產業別欄位可能是代碼（'24'）或中文名稱；回傳中文名稱，空值回傳 None。"""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    return INDUSTRY_NAMES.get(text.zfill(2), None) if text.isdigit() else text
+
+
+def _industry_rows(data) -> dict[str, str]:
+    """從公司基本資料列表以欄位名稱關鍵字比對（代號、產業別），格式不符時回傳空 dict。"""
+    out = {}
+    for item in data if isinstance(data, list) else []:
+        k_code = next((k for k in item if "代號" in k or "code" in k.lower()), None)
+        k_ind = next((k for k in item if "產業" in k or "industry" in k.lower()), None)
+        if not (k_code and k_ind):
+            continue
+        code, name = str(item[k_code]).strip(), industry_name(item[k_ind])
+        if is_stock(code) and name:
+            out[code] = name
+    return out
+
+
+def twse_industries() -> dict[str, str]:
+    """上市公司產業別：{代號: 產業名稱}。"""
+    return _industry_rows(_get_json("https://openapi.twse.com.tw/v1/opendata/t187ap03_L"))
+
+
+def tpex_industries() -> dict[str, str]:
+    """上櫃公司產業別：{代號: 產業名稱}。"""
+    return _industry_rows(_get_json("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O"))

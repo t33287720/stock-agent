@@ -175,3 +175,12 @@ button.star[aria-pressed="true"] { color: #f59e0b; }
 .cmp thead th { border-top: 0; font-weight: 600; }
 .cmp tbody th { text-align: left; color: var(--muted); white-space: nowrap; position: sticky; left: 0; background: var(--card); }
 .cmp-best { font-weight: 700; background: var(--highlight-bg); color: var(--highlight-text); }
+
+.industry-pick { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+.industry-pick select { flex: 1; min-height: 36px; }
+.ind-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 6px; }
+.ind-list { list-style: none; margin: 0; padding: 0; }
+.ind-list li { display: flex; align-items: center; gap: 6px; padding: 4px 0; font-variant-numeric: tabular-nums; }
+.ind-list li > :first-child { flex: 1; text-align: left; }
+.link-btn { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-decoration: underline dotted; cursor: pointer; min-height: 32px; }
+@media (max-width: 380px) { .ind-cols { grid-template-columns: 1fr; } }

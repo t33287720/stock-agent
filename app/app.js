@@ -89,6 +89,8 @@ const PRESETS = [
 let stocks = [];          // [{code, name, market, close, ...}]
 let stockByCode = new Map();  // 代號 → stock，載入資料時建立
 let market = null;   // 大盤概況（舊版 JSON 可能沒有）
+let industries = []; // 產業強弱 [{name, count, avg}]，由強到弱（舊版 JSON 可能沒有）
+let industryFilter = ''; // 目前選的產業（空字串 = 全部）
 let exdiv = {}; // 即將除權息 {代號: {date, kind, amount}}（舊版 JSON 可能沒有）
 let inst = {}, instDates = []; // 三大法人近 5 日買賣超（張）{代號: [[外資,投信,自營商]|null, ...]}（舊版 JSON 可能沒有）
 let dataDate = '';        // 資料日期（YYYY-MM-DD）
@@ -233,7 +235,7 @@ function passes(stock, c) {
 function applyRule(rule) {
   const { field, dir } = rule.sort;
   return stocks
-    .filter(s => rule.conditions.every(c => passes(s, c)) && s[field] != null)
+    .filter(s => (!industryFilter || s.industry === industryFilter) && rule.conditions.every(c => passes(s, c)) && s[field] != null)
     .sort((a, b) => dir === 'asc' ? a[field] - b[field] : b[field] - a[field])
     .slice(0, rule.limit);
 }
@@ -380,7 +382,7 @@ function stockRow(s, highlightField, isNew = false) {
     <li class="stock" data-code="${esc(s.code)}" tabindex="0" aria-expanded="false">
       <div class="stock-main">
         ${starButton(s)}
-        <div class="stock-name"><b>${esc(s.name)}</b> <span class="muted">${esc(s.code)} · ${esc(s.market)}</span>${exdivTag(s.code)}${isNew ? ' <span class="badge-new" aria-label="新進榜">新進榜</span>' : ''}</div>
+        <div class="stock-name"><b>${esc(s.name)}</b> <span class="muted">${esc(s.code)} · ${esc(s.market)}${s.industry ? ` · ${esc(s.industry)}` : ''}</span>${exdivTag(s.code)}${isNew ? ' <span class="badge-new" aria-label="新進榜">新進榜</span>' : ''}</div>
         <div class="price">
           <span>${s.close}</span>
           <span class="${trendClass(s.change_pct)}">${s.change_pct > 0 ? '+' : ''}${fmt('change_pct', s.change_pct)}</span>
@@ -623,6 +625,39 @@ function ruleCard(rule, { actions = '' } = {}) {
 }
 
 // ── 分頁：今日推薦 ────────────────────────────────────────────────────────────
+// 產業下拉：今日推薦與我的規則共用，選了就只在該產業內套用規則；舊版 JSON 沒有產業資料就不顯示
+function industryPicker() {
+  if (!stocks.some(s => s.industry)) return '';
+  const names = [...new Set(stocks.map(s => s.industry).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-TW'));
+  return `<label class="industry-pick small muted">產業篩選
+    <select onchange="setIndustry(this.value)" aria-label="依產業篩選推薦結果">
+      <option value="">全部產業</option>${names.map(n => `<option value="${esc(n)}" ${n === industryFilter ? 'selected' : ''}>${esc(n)}</option>`).join('')}
+    </select></label>`;
+}
+function setIndustry(name) {
+  industryFilter = name;
+  renderPicks();
+  renderRules();
+}
+
+// 產業強弱：今日平均漲跌幅前 5／後 5 名；點產業名稱即套用該產業篩選
+function industryCard() {
+  if (industries.length < 2) return '';
+  const row = i => `<li><button type="button" class="link-btn" onclick="setIndustry('${esc(i.name)}')">${esc(i.name)}</button>
+    <span class="muted small">${i.count} 檔</span><span class="${trendClass(i.avg)}">${i.avg > 0 ? '+' : ''}${i.avg.toFixed(2)}%</span></li>`;
+  const top = industries.slice(0, 5), rest = industries.slice(5);
+  const bottom = rest.slice(-5).reverse();
+  return `
+    <article class="card" aria-label="產業強弱">
+      <h2>產業強弱</h2>
+      <div class="small muted">今日平均漲跌幅（家數 ≥ 3 的產業）</div>
+      <div class="ind-cols">
+        <ol class="ind-list" aria-label="最強產業">${top.map(row).join('')}</ol>
+        ${bottom.length ? `<ol class="ind-list" aria-label="最弱產業">${bottom.map(row).join('')}</ol>` : ''}
+      </div>
+    </article>`;
+}
+
 function marketCard(m) {
   if (!m) return '';   // 舊版 JSON 沒有 market 欄位就不顯示
   const total = m.up + m.down + m.flat || 1;
@@ -685,7 +720,7 @@ function toggleWatchSummaryAll() {
 }
 
 function renderPicks() {
-  document.getElementById('tab-picks').innerHTML = watchSummary() + marketCard(market) + PRESETS.map((p, i) =>
+  document.getElementById('tab-picks').innerHTML = watchSummary() + marketCard(market) + industryCard() + industryPicker() + PRESETS.map((p, i) =>
     ruleCard(p, { actions: `<button class="ghost" onclick="copyPreset(${i})">複製成我的規則</button>` })).join('');
 }
 
@@ -772,7 +807,7 @@ function renderRules() {
       <button class="ghost" onclick="exportRules()">匯出</button>
       <button class="ghost" onclick="importRules()">匯入</button>
     </div>`;
-  el.innerHTML = toolbar + (rules.length
+  el.innerHTML = toolbar + industryPicker() + (rules.length
     ? rules.map((r, i) => ruleCard(r, { actions: `
         <div class="actions">
           <button class="ghost" onclick="toggleBacktest(${i}, this)" aria-expanded="false" aria-label="回測規則 ${esc(r.name)}">回測</button>
@@ -938,6 +973,7 @@ async function init() {
     market = data.market ?? null;
     dataDate = data.date;
     exdiv = data.exdiv ?? {};
+    industries = data.industries ?? [];
     inst = data.inst ?? {};
     instDates = data.inst_dates ?? [];
     stocks = data.rows.map(r => Object.fromEntries(data.columns.map((c, i) => [c, r[i]])));

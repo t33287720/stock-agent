@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 import sources
-from indicators import latest_indicators, market_summary
+from indicators import industry_summary, latest_indicators, market_summary
 
 KEEP_DAYS = 100          # 保留幾個交易日（MA60、MACD 需要至少 60 天以上）
 TAIPEI = ZoneInfo("Asia/Taipei")
@@ -135,6 +135,20 @@ def fetch_exdiv(today: date) -> dict[str, dict]:
     return upcoming_exdiv(rows, today)
 
 
+def fetch_industries(path: Path) -> dict[str, str]:
+    """上市＋上櫃產業別；成功就更新快取，失敗沿用上次的檔案（沒有就回傳空 dict），不讓整個 pipeline 失敗。"""
+    rows = {}
+    for name, fn in (("上市", sources.twse_industries), ("上櫃", sources.tpex_industries)):
+        try:
+            rows.update(fn())
+        except Exception as e:
+            print(f"  {name}產業別略過：{e}")
+    if rows:
+        path.write_text(json.dumps(rows, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        return rows
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
 def main():
     data_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -160,6 +174,9 @@ def main():
 
     exdiv = fetch_exdiv(today)
 
+    industries = fetch_industries(data_dir / "industry.json")
+    snapshot["industry"] = snapshot["code"].map(industries)
+
     columns = list(snapshot.columns)
     rows = snapshot.astype(object).where(snapshot.notna(), None).values.tolist()
     rows = [[round(v, 2) if isinstance(v, float) else v for v in r] for r in rows]
@@ -170,6 +187,7 @@ def main():
         "has_valuation": has_valuation,
         "market": market_summary(history),
         "exdiv": exdiv,
+        "industries": industry_summary(snapshot),
         "inst_dates": inst_days if inst else [],
         "inst": inst,
         "columns": columns,

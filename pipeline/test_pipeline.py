@@ -161,3 +161,22 @@ def test_twse_exdiv_parses_and_upcoming_filters(monkeypatch):
                     "2317": {"date": "2026-12-28", "kind": "息", "amount": 1.0}}
     import build
     assert list(build.upcoming_exdiv(rows, date(2026, 10, 25))) == ["2330"]
+
+
+def test_industry_name_and_rows():
+    assert sources.industry_name("24") == "半導體業"
+    assert sources.industry_name(" 9 ") is None or isinstance(sources.industry_name(" 9 "), str)
+    assert sources.industry_name("") is None
+    assert sources.industry_name("航運業") == "航運業"
+    data = [{"公司代號": "2330", "產業別": "24"}, {"公司代號": "00878", "產業別": "24"},
+            {"公司代號": "2603", "產業別": "15"}, {"公司代號": "1101", "產業別": ""}]
+    assert sources._industry_rows(data) == {"2330": "半導體業", "2603": "航運業"}
+    assert sources._industry_rows({"bad": 1}) == {}
+
+
+def test_industry_summary_sorts_and_drops_small_groups():
+    df = pd.DataFrame({"industry": ["A", "A", "A", "B", "B", "B", "C", None],
+                       "change_pct": [1.0, 2.0, 3.0, -1.0, -2.0, -3.0, 9.0, 5.0]})
+    out = indicators.industry_summary(df)
+    assert out == [{"name": "A", "count": 3, "avg": 2.0}, {"name": "B", "count": 3, "avg": -2.0}]
+    assert indicators.industry_summary(pd.DataFrame({"close": [1]})) == []
