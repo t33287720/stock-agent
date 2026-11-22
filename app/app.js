@@ -963,6 +963,30 @@ function switchTab(tab) {
 }
 document.querySelectorAll('.tabbar button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
 
+// ── 資料過舊警示 ──────────────────────────────────────────────────────────────
+// 回傳「資料日期到今天（台灣時間）之間，扣除週末的天數」；今天不晚於資料日期則為 0。
+function staleDays(dataDateStr, now = new Date()) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dataDateStr || '');
+  if (!m) return 0;
+  const tw = new Date(now.getTime() + 8 * 3600000);   // 台灣時間（UTC+8）
+  const today = Date.UTC(tw.getUTCFullYear(), tw.getUTCMonth(), tw.getUTCDate());
+  let d = Date.UTC(+m[1], +m[2] - 1, +m[3]);
+  let n = 0;
+  while (d < today) {
+    d += 86400000;
+    const wd = new Date(d).getUTCDay();
+    if (wd !== 0 && wd !== 6) n++;
+  }
+  return n;
+}
+function showStaleBanner(dateStr) {
+  const n = staleDays(dateStr);
+  const el = document.getElementById('stale-banner');
+  if (n <= 3) { el.hidden = true; return; }
+  el.textContent = `資料停在 ${dateStr.slice(5).replace('-', '/')}，已 ${n} 個交易日未更新，推薦結果可能不是最新`;
+  el.hidden = false;
+}
+
 // ── 啟動 ──────────────────────────────────────────────────────────────────────
 async function init() {
   try {
@@ -986,6 +1010,7 @@ async function init() {
       '<p class="muted empty">目前無法取得資料，請檢查網路後<button class="ghost" onclick="location.reload()">重試</button></p>';
     return;
   }
+  showStaleBanner(dataDate);
   renderPicks();
   renderWatch();
   renderRules();
