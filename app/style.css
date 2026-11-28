@@ -185,3 +185,6 @@ button.star[aria-pressed="true"] { color: #f59e0b; }
 .ind-list li > :first-child { flex: 1; text-align: left; }
 .link-btn { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-decoration: underline dotted; cursor: pointer; min-height: 32px; }
 @media (max-width: 380px) { .ind-cols { grid-template-columns: 1fr; } }
+
+.hit-actions { display: flex; gap: 8px; margin: 4px 0 8px; }
+.hit-actions button { font-size: 12px; padding: 4px 10px; }

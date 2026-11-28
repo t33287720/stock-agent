@@ -619,9 +619,41 @@ function ruleCard(rule, { actions = '' } = {}) {
         </div>
         ${actions}
       </div>
-      ${hits.length ? `<ol class="list">${hits.map(s => stockRow(s, rule.sort.field, fresh.has(s.code))).join('')}</ol>`
+      ${hits.length ? `<div class="hit-actions"><button class="ghost" data-rule="${esc(rule.name)}" data-codes="${hits.map(s => s.code).join(',')}" onclick="copyHits(this)">複製代號</button><button class="ghost" data-rule="${esc(rule.name)}" data-codes="${hits.map(s => s.code).join(',')}" onclick="exportHitsCsv(this)">匯出 CSV</button></div><ol class="list">${hits.map(s => stockRow(s, rule.sort.field, fresh.has(s.code))).join('')}</ol>`
                     : '<p class="muted empty">今天沒有符合條件的股票</p>'}
     </article>`;
+}
+
+// 命中名單：複製代號、匯出 CSV（只含目前畫面上篩出的名單）
+function copyHits(btn) {
+  const text = btn.dataset.codes.split(',').join('\n');
+  const fallback = () => prompt('複製下面的代號：', text);
+  if (!navigator.clipboard) { fallback(); return; }
+  navigator.clipboard.writeText(text).then(() => {
+    const old = btn.textContent;
+    btn.textContent = '已複製';
+    setTimeout(() => { btn.textContent = old; }, 1500);
+  }, fallback);
+}
+function exportHitsCsv(btn) {
+  const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const rows = [['代號', '名稱', '收盤價', '漲跌幅(%)', '本益比', '殖利率(%)', '規則']];
+  for (const code of btn.dataset.codes.split(',')) {
+    const s = stockByCode.get(code);
+    if (s) rows.push([s.code, s.name, s.close, s.change_pct, s.pe, s.yield, btn.dataset.rule]);
+  }
+  const csv = '\ufeff' + rows.map(r => r.map(q).join(',')).join('\r\n');
+  const name = `stocks-${dataDate || 'export'}.csv`;
+  const file = new File([csv], name, { type: 'text/csv' });
+  if (navigator.canShare?.({ files: [file] })) {
+    navigator.share({ files: [file] }).catch(() => {});
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 // ── 分頁：今日推薦 ────────────────────────────────────────────────────────────
