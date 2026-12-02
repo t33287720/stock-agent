@@ -843,6 +843,7 @@ function renderRules() {
     ? rules.map((r, i) => ruleCard(r, { actions: `
         <div class="actions">
           <button class="ghost" onclick="toggleBacktest(${i}, this)" aria-expanded="false" aria-label="回測規則 ${esc(r.name)}">回測</button>
+          <button class="ghost" onclick="shareRule(${i})" aria-label="分享規則 ${esc(r.name)}">分享連結</button>
           <button class="ghost" onclick="openEditor(${i})" aria-label="編輯規則 ${esc(r.name)}">編輯</button>
           <button class="ghost danger" onclick="deleteRule(${i})" aria-label="刪除規則 ${esc(r.name)}">刪除</button>
         </div>` })).join('')
@@ -889,6 +890,63 @@ function importRules() {
   renderPicks();
   renderAll();
   alert(`匯入完成：${incoming.rules.length} 條規則、${newWatch.length} 檔新自選股。`);
+}
+
+// ── 規則分享連結 ──────────────────────────────────────────────────────────────
+// 單一規則 → JSON → UTF-8 → base64url，放在網址 #rule= 後面；匯入時一律經 parseBackup 白名單驗證
+const SHARE_MAX_LEN = 1800;
+function encodeRule(rule) {
+  const { name, conditions, sort, limit } = rule;
+  const bytes = new TextEncoder().encode(JSON.stringify({ name, conditions, sort, limit }));
+  let bin = '';
+  bytes.forEach(b => { bin += String.fromCharCode(b); });
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function decodeRule(token) {
+  try {
+    const b64 = token.replace(/-/g, '+').replace(/_/g, '/');
+    const bin = atob(b64 + '='.repeat((4 - b64.length % 4) % 4));
+    const text = new TextDecoder().decode(Uint8Array.from(bin, ch => ch.charCodeAt(0)));
+    const parsed = parseBackup(JSON.stringify({ rules: [JSON.parse(text)] }), new Set());
+    const rule = parsed?.rules.length === 1 ? parsed.rules[0] : null;
+    // FIELDS 是一般物件，需排除 __proto__ 之類繼承來的鍵
+    const own = f => Object.hasOwn(FIELDS, f);
+    return rule && own(rule.sort.field) && rule.conditions.every(c => own(c.field)) ? rule : null;
+  } catch { return null; }
+}
+
+function shareRule(i) {
+  const token = encodeRule(rules[i]);
+  if (token.length > SHARE_MAX_LEN) {
+    alert('這條規則條件太多，連結會過長，請改用上方「匯出」。');
+    return;
+  }
+  const url = `${location.origin}${location.pathname}#rule=${token}`;
+  if (navigator.share) {
+    navigator.share({ title: `選股規則：${rules[i].name}`, url }).catch(() => {});
+  } else if (navigator.clipboard) {
+    navigator.clipboard.writeText(url).then(() => alert('分享連結已複製。'), () => prompt('複製下面的連結：', url));
+  } else {
+    prompt('複製下面的連結：', url);
+  }
+}
+
+function importSharedRule() {
+  const m = location.hash.match(/^#rule=([A-Za-z0-9_-]+)$/);
+  if (!m) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  const rule = decodeRule(m[1]);
+  if (!rule) { alert('分享連結格式不正確，無法匯入。'); return; }
+  const cond = rule.conditions.map(c => FIELDS[c.field].bool
+    ? `${FIELDS[c.field].label}：${c.value ? '是' : '否'}`
+    : `${FIELDS[c.field].label} ${c.op === '<=' ? '≤' : '≥'} ${c.value}`).join('\n');
+  const sortTxt = `${FIELDS[rule.sort.field].label} ${rule.sort.dir === 'asc' ? '由小到大' : '由大到小'}，前 ${rule.limit} 名`;
+  if (!confirm(`加入朋友分享的規則「${rule.name}」？\n\n${cond}\n排序：${sortTxt}`)) return;
+  rules.push(rule);
+  saveRules();
+  renderRules();
+  renderAll();
+  switchTab('rules');
 }
 
 // ── 規則編輯器 ────────────────────────────────────────────────────────────────
@@ -1047,6 +1105,7 @@ async function init() {
   renderWatch();
   renderRules();
   renderAll();
+  importSharedRule();
 }
 init();
 
