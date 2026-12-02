@@ -87,9 +87,17 @@ const PRESETS = [
 
 // ── 狀態 ──────────────────────────────────────────────────────────────────────
 let stocks = [];          // [{code, name, market, close, ...}]
+let stockByCode = new Map();  // 代號 → stock，載入資料時建立
+let market = null;   // 大盤概況（舊版 JSON 可能沒有）
+let industries = []; // 產業強弱 [{name, count, avg}]，由強到弱（舊版 JSON 可能沒有）
+let industryFilter = ''; // 目前選的產業（空字串 = 全部）
+let exdiv = {}; // 即將除權息 {代號: {date, kind, amount}}（舊版 JSON 可能沒有）
+let inst = {}, instDates = []; // 三大法人近 5 日買賣超（張）{代號: [[外資,投信,自營商]|null, ...]}（舊版 JSON 可能沒有）
 let dataDate = '';        // 資料日期（YYYY-MM-DD）
 let rules = loadRules();
 let watchlist = loadWatch();   // 自選股代號陣列
+let holdings = loadHoldings(); // 買進成本 { 代號: {cost, shares} }，欄位皆可留空
+let targets = loadTargets();   // 目標價／停損價 { 代號: {target, stop} }，欄位皆可留空
 
 function loadRules() {
   try { return JSON.parse(localStorage.getItem('stock-rules')) || []; } catch { return []; }
@@ -106,6 +114,71 @@ function loadWatch() {
 }
 function saveWatch() {
   try { localStorage.setItem('stock-watchlist', JSON.stringify(watchlist)); } catch { /* 無痕模式等情況存不了 */ }
+}
+
+function loadHoldings() {
+  try { return cleanHoldings(JSON.parse(localStorage.getItem('stock-holdings'))); } catch { return {}; }
+}
+function saveHoldings() {
+  try { localStorage.setItem('stock-holdings', JSON.stringify(holdings)); } catch { /* 無痕模式等情況存不了 */ }
+}
+// 只保留格式正確的成本資料（均價 > 0、股數 > 0，至少一項有值）
+function cleanHoldings(h, validCodes) {
+  const out = {};
+  if (!h || typeof h !== 'object' || Array.isArray(h)) return out;
+  for (const [code, v] of Object.entries(h)) {
+    if (validCodes && !validCodes.has(code)) continue;
+    const cost = Number(v?.cost) > 0 ? Number(v.cost) : null;
+    const shares = Number(v?.shares) > 0 ? Number(v.shares) : null;
+    if (cost || shares) out[code] = { cost, shares };
+  }
+  return out;
+}
+function loadTargets() {
+  try { return cleanTargets(JSON.parse(localStorage.getItem('stock-targets'))); } catch { return {}; }
+}
+function saveTargets() {
+  try { localStorage.setItem('stock-targets', JSON.stringify(targets)); } catch { /* 無痕模式等情況存不了 */ }
+}
+// 只保留格式正確的目標價／停損價（> 0，至少一項有值）
+function cleanTargets(t, validCodes) {
+  const out = {};
+  if (!t || typeof t !== 'object' || Array.isArray(t)) return out;
+  for (const [code, v] of Object.entries(t)) {
+    if (validCodes && !validCodes.has(code)) continue;
+    const target = Number(v?.target) > 0 ? Number(v.target) : null;
+    const stop = Number(v?.stop) > 0 ? Number(v.stop) : null;
+    if (target || stop) out[code] = { target, stop };
+  }
+  return out;
+}
+// 最新收盤價是否觸及目標價（'target'）或停損價（'stop'）；都沒觸及回傳 null
+function targetStatus(s) {
+  const t = targets[s.code];
+  if (!t || s.close == null) return null;
+  if (t.target && s.close >= t.target) return 'target';
+  if (t.stop && s.close <= t.stop) return 'stop';
+  return null;
+}
+function targetTag(s) {
+  const st = targetStatus(s);
+  if (!st) return '';
+  return st === 'target'
+    ? ' <span class="target-tag hit">已達目標價</span>'
+    : ' <span class="target-tag stop">已跌破停損</span>';
+}
+
+// 未實現損益：需要均價才算；有股數才有金額。未含手續費與證交稅
+function holdingPnl(s, h) {
+  if (!h?.cost || s.close == null) return null;
+  const pct = (s.close / h.cost - 1) * 100;
+  const amount = h.shares ? (s.close - h.cost) * h.shares : null;
+  return { pct, amount, cost: h.shares ? h.cost * h.shares : null };
+}
+function pnlText(p) {
+  const sign = v => (v > 0 ? '+' : '');
+  const amt = p.amount == null ? '' : `${sign(p.amount)}${Math.round(p.amount).toLocaleString()} 元 `;
+  return `${amt}(${sign(p.pct)}${p.pct.toFixed(2)}%)`;
 }
 
 // 「新進榜」比較基準：每個規則記住最近一個資料日期的名單，以及更早一次的名單。
@@ -130,7 +203,7 @@ function newEntryCodes(rule, hits) {
   return new Set(prev ? codes.filter(c => !prev.includes(c)) : []);
 }
 
-// 匯出 / 匯入格式：{ rules, watchlist }；相容舊版純規則陣列。回傳 null 代表格式不正確
+// 匯出 / 匯入格式：{ rules, watchlist, holdings, targets }；相容舊版純規則陣列。回傳 null 代表格式不正確
 function parseBackup(text, validCodes) {
   let data;
   try { data = JSON.parse(text); } catch { return null; }
@@ -144,6 +217,8 @@ function parseBackup(text, validCodes) {
       // 名次數量缺漏或異常時補預設值，避免畫面出現「前 undefined 名」
       .map(r => ({ ...r, limit: Math.max(1, Math.min(100, parseInt(r.limit) || 10)) })),
     watchlist: [...new Set(rawWatch)].filter(c => validCodes.has(c)),
+    holdings: cleanHoldings(data.holdings, validCodes),
+    targets: cleanTargets(data.targets, validCodes),
   };
 }
 
@@ -160,7 +235,7 @@ function passes(stock, c) {
 function applyRule(rule) {
   const { field, dir } = rule.sort;
   return stocks
-    .filter(s => rule.conditions.every(c => passes(s, c)) && s[field] != null)
+    .filter(s => (!industryFilter || s.industry === industryFilter) && rule.conditions.every(c => passes(s, c)) && s[field] != null)
     .sort((a, b) => dir === 'asc' ? a[field] - b[field] : b[field] - a[field])
     .slice(0, rule.limit);
 }
@@ -307,7 +382,7 @@ function stockRow(s, highlightField, isNew = false) {
     <li class="stock" data-code="${esc(s.code)}" tabindex="0" aria-expanded="false">
       <div class="stock-main">
         ${starButton(s)}
-        <div class="stock-name"><b>${esc(s.name)}</b> <span class="muted">${esc(s.code)} · ${esc(s.market)}</span>${isNew ? ' <span class="badge-new" aria-label="新進榜">新進榜</span>' : ''}</div>
+        <div class="stock-name"><b>${esc(s.name)}</b> <span class="muted">${esc(s.code)} · ${esc(s.market)}${s.industry ? ` · ${esc(s.industry)}` : ''}</span>${exdivTag(s.code)}${isNew ? ' <span class="badge-new" aria-label="新進榜">新進榜</span>' : ''}</div>
         <div class="price">
           <span>${s.close}</span>
           <span class="${trendClass(s.change_pct)}">${s.change_pct > 0 ? '+' : ''}${fmt('change_pct', s.change_pct)}</span>
@@ -349,6 +424,44 @@ function volumeBars(vols) {
   return `<svg class="volbars" viewBox="0 0 ${W} ${H}" role="img" aria-label="近 ${v.length} 日成交量，今日 ${v[v.length - 1]} 張">${bars}</svg>`;
 }
 
+// 即將除權息標籤：「6/18 除息 2.5 元」；7 天內加醒目樣式
+function exdivInfo(code) {
+  const e = exdiv[code];
+  if (!e || !e.date) return null;
+  const days = Math.round((new Date(e.date) - new Date(dataDate)) / 86400000);
+  const label = `${Number(e.date.slice(5, 7))}/${Number(e.date.slice(8))} 除${e.kind}`
+    + (e.kind === '息' && typeof e.amount === 'number' ? ` ${e.amount} 元` : '');
+  return { label, soon: days >= 0 && days <= 7 };
+}
+function exdivTag(code) {
+  const x = exdivInfo(code);
+  return x ? ` <span class="exdiv${x.soon ? ' soon' : ''}">${esc(x.label)}</span>` : '';
+}
+
+// 三大法人近 N 日買賣超小表（張）：買超紅、賣超綠（台股配色，沿用 trendClass）；缺資料的日子顯示「—」
+function instTable(code) {
+  const days = inst[code];
+  if (!Array.isArray(days) || !days.some(Boolean)) return '';
+  const cell = n => typeof n === 'number'
+    ? `<td class="${trendClass(n)}">${n > 0 ? '+' : ''}${n.toLocaleString()}</td>` : '<td class="muted">—</td>';
+  const rows = days.map((d, i) =>
+    `<tr><th scope="row">${esc((instDates[i] ?? '').slice(5))}</th>${[0, 1, 2].map(k => cell(d?.[k])).join('')}</tr>`).join('');
+  return `<table class="inst"><caption class="muted spark-legend">法人買賣超（張）· 近 ${days.length} 日</caption>
+    <thead><tr><th></th><th scope="col">外資</th><th scope="col">投信</th><th scope="col">自營商</th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
+}
+
+// 近 N 日高低區間位置條：標出現價落在區間的哪裡與距高點跌幅；舊版 JSON 沒有 range 時不顯示
+function rangeBar(r) {
+  if (!r || typeof r.pos !== 'number') return '';
+  const short = r.days < 100 ? `（僅 ${r.days} 日資料）` : '';
+  const text = `位於區間 ${Math.round(r.pos)}%，距高點 ${r.from_high.toFixed(1)}%${short}`;
+  return `<div class="range" role="img" aria-label="近 ${r.days} 日高低區間，${text}">
+    <span class="range-track"><i class="range-dot" style="left:${Math.min(100, Math.max(0, r.pos))}%"></i></span>
+    <span class="range-ends muted"><span>低 ${r.low}</span><span>高 ${r.high}</span></span>
+    <span class="muted spark-legend">近 ${r.days} 日高低區間 · ${text}</span></div>`;
+}
+
 function stockDetail(s) {
   const cells = Object.keys(FIELDS).map(f =>
     `<div><span class="muted">${esc(FIELDS[f].label)}</span><span>${fmt(f, s[f])}</span></div>`).join('');
@@ -358,8 +471,82 @@ function stockDetail(s) {
   const ratio = typeof s.vol_ratio === 'number'
     ? `量比 <b class="${s.vol_ratio > 1.5 ? 'vol-hot' : ''}">${s.vol_ratio.toFixed(2)}</b> 倍` : '量比 —';
   const vlegend = vchart ? `<span class="muted spark-legend">近 20 日成交量（張）· 最右為今日 · ${ratio}</span>` : '';
-  return `<div class="detail">${chart}${legend}${vchart}${vlegend}${cells}
+  return `<div class="detail">${chart}${legend}${vchart}${vlegend}${rangeBar(s.range)}${cells}${instTable(s.code)}
+    <button type="button" class="ghost cmp-btn" data-code="${esc(s.code)}" aria-pressed="${compareList.includes(s.code)}">${compareList.includes(s.code) ? '移出比較' : '加入比較'}</button>
     <a href="https://tw.stock.yahoo.com/quote/${encodeURIComponent(s.code)}" target="_blank" rel="noopener">在 Yahoo 股市看走勢圖 ↗</a></div>`;
+}
+
+// ── 並排比較（最多 3 檔，只存在記憶體）────────────────────────────────────────
+const COMPARE_MAX = 3;
+let compareList = [];
+// 各指標「較佳」的方向：high 越高越好、low 越低越好（本益比／淨值比僅比較正值）；只依數值大小，不構成建議
+const COMPARE_BEST = { change_pct: 'high', ret_5d: 'high', ret_20d: 'high', yield: 'high', pe: 'low', pb: 'low' };
+const COMPARE_FIELDS = ['close', 'change_pct', 'ret_5d', 'ret_20d', 'pe', 'pb', 'yield', 'vol_ratio', 'rsi', 'k', 'd', 'from_high_60', 'above_ma20', 'above_ma60'];
+
+// 回傳 [{field, cells:[{text, best}]}]；純函式，方便測試
+function buildCompareRows(list) {
+  return COMPARE_FIELDS.map(field => {
+    const vals = list.map(s => s[field]);
+    const dir = COMPARE_BEST[field];
+    const nums = vals.filter(v => typeof v === 'number' && (field !== 'pe' && field !== 'pb' || v > 0));
+    const target = !dir || list.length < 2 || nums.length === 0 ? null
+      : dir === 'high' ? Math.max(...nums) : Math.min(...nums);
+    const cells = vals.map(v => ({
+      text: fmt(field, v),
+      best: target !== null && typeof v === 'number' && v === target && nums.length > 1 && new Set(nums).size > 1,
+      cls: FIELDS[field].bool ? '' : trendClass(field.includes('pct') || field.startsWith('ret') || field.startsWith('from') ? v : 0),
+    }));
+    return { field, cells };
+  });
+}
+
+function renderCompareBar() {
+  let bar = document.getElementById('compare-bar');
+  if (!compareList.length) { bar?.remove(); return; }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'compare-bar';
+    bar.className = 'compare-bar';
+    document.body.appendChild(bar);
+  }
+  bar.innerHTML = `<span>已選 ${compareList.length}/${COMPARE_MAX} 檔</span>
+    <button type="button" class="ghost" data-act="clear">清空</button>
+    <button type="button" data-act="open"${compareList.length < 2 ? ' disabled' : ''}>開始比較</button>`;
+}
+
+function openCompare() {
+  const list = compareList.map(c => stockByCode.get(c)).filter(Boolean);
+  if (list.length < 2) return;
+  let dlg = document.getElementById('compare');
+  if (!dlg) {
+    dlg = document.createElement('dialog');
+    dlg.id = 'compare';
+    dlg.setAttribute('aria-label', '個股並排比較');
+    document.body.appendChild(dlg);
+  }
+  const rows = buildCompareRows(list).map(r =>
+    `<tr><th scope="row">${esc(FIELDS[r.field].label)}</th>${r.cells.map(c =>
+      `<td class="${c.cls}${c.best ? ' cmp-best' : ''}">${esc(c.text)}${c.best ? ' ★' : ''}</td>`).join('')}</tr>`).join('');
+  dlg.innerHTML = `<h2>個股比較</h2><div class="cmp-scroll"><table class="cmp">
+    <thead><tr><th></th>${list.map(s => `<th scope="col">${esc(s.name)}<br><span class="muted">${esc(s.code)}</span></th>`).join('')}</tr></thead>
+    <tbody>${rows}</tbody></table></div>
+    <p class="muted small">★ 僅依數值大小標示（如殖利率較高、本益比較低），不構成買賣建議。</p>
+    <button type="button" class="ghost" data-act="close">關閉</button>`;
+  dlg.showModal();
+}
+
+function toggleCompare(code) {
+  const i = compareList.indexOf(code);
+  if (i >= 0) compareList.splice(i, 1);
+  else if (compareList.length >= COMPARE_MAX) { alert(`最多同時比較 ${COMPARE_MAX} 檔`); return; }
+  else compareList.push(code);
+  const on = i < 0;
+  document.querySelectorAll('button.cmp-btn').forEach(b => {
+    if (b.dataset.code !== code) return;
+    b.setAttribute('aria-pressed', on);
+    b.textContent = on ? '移出比較' : '加入比較';
+  });
+  renderCompareBar();
 }
 
 // 點股票展開 / 收合詳細數字
@@ -370,13 +557,25 @@ function toggleDetail(li) {
     li.setAttribute('aria-expanded', 'false');
     return;
   }
-  const s = stocks.find(x => x.code === li.dataset.code);
+  const s = stockByCode.get(li.dataset.code);
   li.insertAdjacentHTML('beforeend', stockDetail(s));
   li.setAttribute('aria-expanded', 'true');
 }
 document.addEventListener('click', e => {
   const star = e.target.closest('button.star');
   if (star) { toggleWatch(star.dataset.code); return; }
+  const cmp = e.target.closest('button.cmp-btn');
+  if (cmp) { toggleCompare(cmp.dataset.code); return; }
+  const act = e.target.closest('#compare-bar button, #compare button');
+  if (act) {
+    if (act.dataset.act === 'open') openCompare();
+    else if (act.dataset.act === 'clear') {
+      compareList = [];
+      document.querySelectorAll('button.cmp-btn').forEach(b => { b.setAttribute('aria-pressed', false); b.textContent = '加入比較'; });
+      renderCompareBar();
+    } else if (act.dataset.act === 'close') document.getElementById('compare').close();
+    return;
+  }
   const li = e.target.closest('li.stock');
   if (li && li.dataset.code && !e.target.closest('a, button')) toggleDetail(li);
 });
@@ -393,8 +592,10 @@ function toggleWatch(code) {
   const i = watchlist.indexOf(code);
   if (i >= 0) watchlist.splice(i, 1); else watchlist.push(code);
   saveWatch();
+  if (i >= 0 && holdings[code]) { delete holdings[code]; saveHoldings(); }
+  if (i >= 0 && targets[code]) { delete targets[code]; saveTargets(); }
   const on = i < 0;
-  const name = stocks.find(x => x.code === code)?.name ?? code;
+  const name = stockByCode.get(code)?.name ?? code;
   document.querySelectorAll('button.star').forEach(b => {
     if (b.dataset.code !== code) return;
     b.setAttribute('aria-pressed', on);
@@ -402,6 +603,7 @@ function toggleWatch(code) {
     b.textContent = on ? '★' : '☆';
   });
   renderWatch();
+  renderPicks();
 }
 
 function ruleCard(rule, { actions = '' } = {}) {
@@ -417,14 +619,140 @@ function ruleCard(rule, { actions = '' } = {}) {
         </div>
         ${actions}
       </div>
-      ${hits.length ? `<ol class="list">${hits.map(s => stockRow(s, rule.sort.field, fresh.has(s.code))).join('')}</ol>`
+      ${hits.length ? `<div class="hit-actions"><button class="ghost" data-rule="${esc(rule.name)}" data-codes="${hits.map(s => s.code).join(',')}" onclick="copyHits(this)">複製代號</button><button class="ghost" data-rule="${esc(rule.name)}" data-codes="${hits.map(s => s.code).join(',')}" onclick="exportHitsCsv(this)">匯出 CSV</button></div><ol class="list">${hits.map(s => stockRow(s, rule.sort.field, fresh.has(s.code))).join('')}</ol>`
                     : '<p class="muted empty">今天沒有符合條件的股票</p>'}
     </article>`;
 }
 
+// 命中名單：複製代號、匯出 CSV（只含目前畫面上篩出的名單）
+function copyHits(btn) {
+  const text = btn.dataset.codes.split(',').join('\n');
+  const fallback = () => prompt('複製下面的代號：', text);
+  if (!navigator.clipboard) { fallback(); return; }
+  navigator.clipboard.writeText(text).then(() => {
+    const old = btn.textContent;
+    btn.textContent = '已複製';
+    setTimeout(() => { btn.textContent = old; }, 1500);
+  }, fallback);
+}
+function exportHitsCsv(btn) {
+  const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const rows = [['代號', '名稱', '收盤價', '漲跌幅(%)', '本益比', '殖利率(%)', '規則']];
+  for (const code of btn.dataset.codes.split(',')) {
+    const s = stockByCode.get(code);
+    if (s) rows.push([s.code, s.name, s.close, s.change_pct, s.pe, s.yield, btn.dataset.rule]);
+  }
+  const csv = '\ufeff' + rows.map(r => r.map(q).join(',')).join('\r\n');
+  const name = `stocks-${dataDate || 'export'}.csv`;
+  const file = new File([csv], name, { type: 'text/csv' });
+  if (navigator.canShare?.({ files: [file] })) {
+    navigator.share({ files: [file] }).catch(() => {});
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
 // ── 分頁：今日推薦 ────────────────────────────────────────────────────────────
+// 產業下拉：今日推薦與我的規則共用，選了就只在該產業內套用規則；舊版 JSON 沒有產業資料就不顯示
+function industryPicker() {
+  if (!stocks.some(s => s.industry)) return '';
+  const names = [...new Set(stocks.map(s => s.industry).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-TW'));
+  return `<label class="industry-pick small muted">產業篩選
+    <select onchange="setIndustry(this.value)" aria-label="依產業篩選推薦結果">
+      <option value="">全部產業</option>${names.map(n => `<option value="${esc(n)}" ${n === industryFilter ? 'selected' : ''}>${esc(n)}</option>`).join('')}
+    </select></label>`;
+}
+function setIndustry(name) {
+  industryFilter = name;
+  renderPicks();
+  renderRules();
+}
+
+// 產業強弱：今日平均漲跌幅前 5／後 5 名；點產業名稱即套用該產業篩選
+function industryCard() {
+  if (industries.length < 2) return '';
+  const row = i => `<li><button type="button" class="link-btn" onclick="setIndustry('${esc(i.name)}')">${esc(i.name)}</button>
+    <span class="muted small">${i.count} 檔</span><span class="${trendClass(i.avg)}">${i.avg > 0 ? '+' : ''}${i.avg.toFixed(2)}%</span></li>`;
+  const top = industries.slice(0, 5), rest = industries.slice(5);
+  const bottom = rest.slice(-5).reverse();
+  return `
+    <article class="card" aria-label="產業強弱">
+      <h2>產業強弱</h2>
+      <div class="small muted">今日平均漲跌幅（家數 ≥ 3 的產業）</div>
+      <div class="ind-cols">
+        <ol class="ind-list" aria-label="最強產業">${top.map(row).join('')}</ol>
+        ${bottom.length ? `<ol class="ind-list" aria-label="最弱產業">${bottom.map(row).join('')}</ol>` : ''}
+      </div>
+    </article>`;
+}
+
+function marketCard(m) {
+  if (!m) return '';   // 舊版 JSON 沒有 market 欄位就不顯示
+  const total = m.up + m.down + m.flat || 1;
+  const pct = n => (n / total * 100).toFixed(1);
+  const amount = m.amount >= 1e8 ? `${(m.amount / 1e8).toLocaleString('zh-TW', { maximumFractionDigits: 0 })} 億` : '—';
+  const ratio = m.amount_ratio ? `（前 5 日均額的 ${m.amount_ratio} 倍）` : '';
+  return `
+    <article class="card market" aria-label="大盤漲跌家數概況">
+      <h2>今日盤勢</h2>
+      <div class="breadth" role="img" aria-label="上漲 ${m.up} 家、下跌 ${m.down} 家、平盤 ${m.flat} 家">
+        <span class="b-up" style="width:${pct(m.up)}%"></span><span class="b-flat" style="width:${pct(m.flat)}%"></span><span class="b-down" style="width:${pct(m.down)}%"></span>
+      </div>
+      <div class="small market-nums">
+        <span class="up">上漲 ${m.up}</span><span class="muted">平盤 ${m.flat}</span><span class="down">下跌 ${m.down}</span>
+      </div>
+      <div class="small muted">漲停約 ${m.limit_up} · 跌停約 ${m.limit_down}（以 ±9.5% 近似）</div>
+      <div class="small muted">成交金額 ${amount}${ratio}</div>
+    </article>`;
+}
+
+// 自選股今日摘要：依漲跌幅排序，標出命中的推薦／自訂規則；預設顯示前 10 檔
+const WATCH_SUMMARY_LIMIT = 10;
+let watchSummaryOpen = true, watchSummaryAll = false;
+
+function watchSummary() {
+  const items = watchlist.map(code => stockByCode.get(code)).filter(Boolean)
+    .sort((a, b) => (!!targetStatus(b) - !!targetStatus(a)) || (b.change_pct ?? -Infinity) - (a.change_pct ?? -Infinity));
+  if (!items.length) return '';   // 沒有自選股（或都已無資料）就不顯示
+  const watched = new Set(watchlist);
+  const tags = new Map();
+  for (const r of [...PRESETS, ...rules]) {
+    for (const s of applyRule(r)) {
+      if (watched.has(s.code)) tags.set(s.code, [...(tags.get(s.code) ?? []), r.name]);
+    }
+  }
+  const shown = watchSummaryAll ? items : items.slice(0, WATCH_SUMMARY_LIMIT);
+  const li = s => {
+    const hit = tags.get(s.code);
+    const chg = s.change_pct == null ? '—' : `${s.change_pct > 0 ? '+' : ''}${fmt('change_pct', s.change_pct)}`;
+    const pnl = holdingPnl(s, holdings[s.code]);
+    return `<li class="watch-sum-row">
+      <span><b>${esc(s.name)}</b> <span class="muted small">${esc(s.code)}</span></span>
+      <span class="${trendClass(s.change_pct)}">${chg}</span>
+      ${exdivInfo(s.code)?.soon ? exdivTag(s.code) : ''}${targetTag(s)}
+      ${pnl ? `<span class="small ${trendClass(pnl.pct)} watch-hit">損益 ${pnlText(pnl)}</span>` : ''}
+      ${hit ? `<span class="small muted watch-hit">命中：${hit.map(esc).join('、')}</span>` : ''}</li>`;
+  };
+  const more = items.length > WATCH_SUMMARY_LIMIT
+    ? `<button type="button" class="ghost" onclick="toggleWatchSummaryAll()">${watchSummaryAll ? '收合' : `顯示全部 ${items.length} 檔`}</button>` : '';
+  return `
+    <details class="card watch-sum" ${watchSummaryOpen ? 'open' : ''} ontoggle="watchSummaryOpen = this.open">
+      <summary><h2>我的自選 · 今日</h2></summary>
+      <ol class="list">${shown.map(li).join('')}</ol>${more}
+    </details>`;
+}
+
+function toggleWatchSummaryAll() {
+  watchSummaryAll = !watchSummaryAll;
+  renderPicks();
+}
+
 function renderPicks() {
-  document.getElementById('tab-picks').innerHTML = PRESETS.map((p, i) =>
+  document.getElementById('tab-picks').innerHTML = watchSummary() + marketCard(market) + industryCard() + industryPicker() + PRESETS.map((p, i) =>
     ruleCard(p, { actions: `<button class="ghost" onclick="copyPreset(${i})">複製成我的規則</button>` })).join('');
 }
 
@@ -445,8 +773,8 @@ function renderWatch() {
     return;
   }
   const rows = watchlist.map(code => {
-    const s = stocks.find(x => x.code === code);
-    return s ? stockRow(s) : `
+    const s = stockByCode.get(code);
+    return s ? stockRow(s) + holdingForm(s) : `
       <li class="stock gone">
         <div class="stock-main">
           <div class="stock-name"><b>${esc(code)}</b> <span class="muted">已無資料</span></div>
@@ -454,7 +782,52 @@ function renderWatch() {
         </div>
       </li>`;
   }).join('');
-  el.innerHTML = `<ol class="list">${rows}</ol>`;
+  el.innerHTML = portfolioTotal() + `<ol class="list">${rows}</ol>`;
+}
+
+// 自選頁頂端：有填成本（均價與股數）的持股總損益
+function portfolioTotal() {
+  let cost = 0, amount = 0;
+  for (const code of watchlist) {
+    const s = stockByCode.get(code);
+    const p = s && holdingPnl(s, holdings[code]);
+    if (p && p.amount != null) { cost += p.cost; amount += p.amount; }
+  }
+  if (!cost) return '';
+  return `<div class="card portfolio"><b>持股總損益</b>
+    <span class="${trendClass(amount)}">${pnlText({ amount, pct: amount / cost * 100 })}</span>
+    <div class="small muted">成本 ${Math.round(cost).toLocaleString()} 元・概估，未含手續費與證交稅</div></div>`;
+}
+
+// 每檔自選下方的成本表單（可收合）；有填時顯示未實現損益
+function holdingForm(s) {
+  const h = holdings[s.code] ?? {};
+  const tg = targets[s.code] ?? {};
+  const pnl = holdingPnl(s, h);
+  return `<li class="holding-row"><details ${h.cost || h.shares || targets[s.code] ? 'open' : ''}>
+    <summary class="small">${pnl ? `<span class="${trendClass(pnl.pct)}">損益 ${pnlText(pnl)}</span>` : '填入成本與目標價'}${targetTag(s)}</summary>
+    <form class="holding-form" onsubmit="saveHolding(event, '${esc(s.code)}')">
+      <label class="small">均價 <input name="cost" type="number" inputmode="decimal" min="0" step="any" value="${h.cost ?? ''}"></label>
+      <label class="small">股數 <input name="shares" type="number" inputmode="numeric" min="0" step="1" value="${h.shares ?? ''}"></label>
+      <label class="small">目標價 <input name="target" type="number" inputmode="decimal" min="0" step="any" value="${tg.target ?? ''}"></label>
+      <label class="small">停損價 <input name="stop" type="number" inputmode="decimal" min="0" step="any" value="${tg.stop ?? ''}"></label>
+      <button type="submit" class="ghost">儲存</button>
+    </form>
+    <div class="small muted">損益為概估，未含手續費與證交稅；目標價／停損價只在開啟 App 時以最新收盤價比對，不會主動通知；資料只存在這支手機的瀏覽器。</div>
+  </details></li>`;
+}
+
+function saveHolding(e, code) {
+  e.preventDefault();
+  const f = e.target;
+  const next = cleanHoldings({ [code]: { cost: f.cost.value, shares: f.shares.value } });
+  if (next[code]) holdings[code] = next[code]; else delete holdings[code];
+  saveHoldings();
+  const nt = cleanTargets({ [code]: { target: f.target.value, stop: f.stop.value } });
+  if (nt[code]) targets[code] = nt[code]; else delete targets[code];
+  saveTargets();
+  renderWatch();
+  renderPicks();
 }
 
 // ── 分頁：我的規則 ────────────────────────────────────────────────────────────
@@ -466,10 +839,11 @@ function renderRules() {
       <button class="ghost" onclick="exportRules()">匯出</button>
       <button class="ghost" onclick="importRules()">匯入</button>
     </div>`;
-  el.innerHTML = toolbar + (rules.length
+  el.innerHTML = toolbar + industryPicker() + (rules.length
     ? rules.map((r, i) => ruleCard(r, { actions: `
         <div class="actions">
           <button class="ghost" onclick="toggleBacktest(${i}, this)" aria-expanded="false" aria-label="回測規則 ${esc(r.name)}">回測</button>
+          <button class="ghost" onclick="shareRule(${i})" aria-label="分享規則 ${esc(r.name)}">分享連結</button>
           <button class="ghost" onclick="openEditor(${i})" aria-label="編輯規則 ${esc(r.name)}">編輯</button>
           <button class="ghost danger" onclick="deleteRule(${i})" aria-label="刪除規則 ${esc(r.name)}">刪除</button>
         </div>` })).join('')
@@ -488,7 +862,7 @@ function exportRules() {
     alert('目前沒有規則或自選股可以匯出。');
     return;
   }
-  const text = JSON.stringify({ rules, watchlist });
+  const text = JSON.stringify({ rules, watchlist, holdings, targets });
   navigator.clipboard?.writeText(text).then(
     () => alert('規則與自選股已複製，可以貼到記事本保存，或在另一支手機「匯入」。'),
     () => prompt('複製下面這段文字保存：', text));
@@ -505,13 +879,74 @@ function importRules() {
   const newWatch = incoming.watchlist.filter(c => !watchlist.includes(c));
   rules.push(...incoming.rules);
   watchlist.push(...newWatch);
+  for (const [c, h] of Object.entries(incoming.holdings)) if (!holdings[c]) holdings[c] = h;
   saveRules();
   saveWatch();
+  for (const [c, v] of Object.entries(incoming.targets)) if (!targets[c]) targets[c] = v;
+  saveHoldings();
+  saveTargets();
   renderRules();
   renderWatch();
   renderPicks();
   renderAll();
   alert(`匯入完成：${incoming.rules.length} 條規則、${newWatch.length} 檔新自選股。`);
+}
+
+// ── 規則分享連結 ──────────────────────────────────────────────────────────────
+// 單一規則 → JSON → UTF-8 → base64url，放在網址 #rule= 後面；匯入時一律經 parseBackup 白名單驗證
+const SHARE_MAX_LEN = 1800;
+function encodeRule(rule) {
+  const { name, conditions, sort, limit } = rule;
+  const bytes = new TextEncoder().encode(JSON.stringify({ name, conditions, sort, limit }));
+  let bin = '';
+  bytes.forEach(b => { bin += String.fromCharCode(b); });
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function decodeRule(token) {
+  try {
+    const b64 = token.replace(/-/g, '+').replace(/_/g, '/');
+    const bin = atob(b64 + '='.repeat((4 - b64.length % 4) % 4));
+    const text = new TextDecoder().decode(Uint8Array.from(bin, ch => ch.charCodeAt(0)));
+    const parsed = parseBackup(JSON.stringify({ rules: [JSON.parse(text)] }), new Set());
+    const rule = parsed?.rules.length === 1 ? parsed.rules[0] : null;
+    // FIELDS 是一般物件，需排除 __proto__ 之類繼承來的鍵
+    const own = f => Object.hasOwn(FIELDS, f);
+    return rule && own(rule.sort.field) && rule.conditions.every(c => own(c.field)) ? rule : null;
+  } catch { return null; }
+}
+
+function shareRule(i) {
+  const token = encodeRule(rules[i]);
+  if (token.length > SHARE_MAX_LEN) {
+    alert('這條規則條件太多，連結會過長，請改用上方「匯出」。');
+    return;
+  }
+  const url = `${location.origin}${location.pathname}#rule=${token}`;
+  if (navigator.share) {
+    navigator.share({ title: `選股規則：${rules[i].name}`, url }).catch(() => {});
+  } else if (navigator.clipboard) {
+    navigator.clipboard.writeText(url).then(() => alert('分享連結已複製。'), () => prompt('複製下面的連結：', url));
+  } else {
+    prompt('複製下面的連結：', url);
+  }
+}
+
+function importSharedRule() {
+  const m = location.hash.match(/^#rule=([A-Za-z0-9_-]+)$/);
+  if (!m) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  const rule = decodeRule(m[1]);
+  if (!rule) { alert('分享連結格式不正確，無法匯入。'); return; }
+  const cond = rule.conditions.map(c => FIELDS[c.field].bool
+    ? `${FIELDS[c.field].label}：${c.value ? '是' : '否'}`
+    : `${FIELDS[c.field].label} ${c.op === '<=' ? '≤' : '≥'} ${c.value}`).join('\n');
+  const sortTxt = `${FIELDS[rule.sort.field].label} ${rule.sort.dir === 'asc' ? '由小到大' : '由大到小'}，前 ${rule.limit} 名`;
+  if (!confirm(`加入朋友分享的規則「${rule.name}」？\n\n${cond}\n排序：${sortTxt}`)) return;
+  rules.push(rule);
+  saveRules();
+  renderRules();
+  renderAll();
+  switchTab('rules');
 }
 
 // ── 規則編輯器 ────────────────────────────────────────────────────────────────
@@ -618,25 +1053,62 @@ function switchTab(tab) {
 }
 document.querySelectorAll('.tabbar button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
 
+// ── 資料過舊警示 ──────────────────────────────────────────────────────────────
+// 回傳「資料日期到今天（台灣時間）之間，扣除週末的天數」；今天不晚於資料日期則為 0。
+function staleDays(dataDateStr, now = new Date()) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dataDateStr || '');
+  if (!m) return 0;
+  const tw = new Date(now.getTime() + 8 * 3600000);   // 台灣時間（UTC+8）
+  const today = Date.UTC(tw.getUTCFullYear(), tw.getUTCMonth(), tw.getUTCDate());
+  let d = Date.UTC(+m[1], +m[2] - 1, +m[3]);
+  let n = 0;
+  while (d < today) {
+    d += 86400000;
+    const wd = new Date(d).getUTCDay();
+    if (wd !== 0 && wd !== 6) n++;
+  }
+  return n;
+}
+function showStaleBanner(dateStr) {
+  const n = staleDays(dateStr);
+  const el = document.getElementById('stale-banner');
+  if (n <= 3) { el.hidden = true; return; }
+  el.textContent = `資料停在 ${dateStr.slice(5).replace('-', '/')}，已 ${n} 個交易日未更新，推薦結果可能不是最新`;
+  el.hidden = false;
+}
+
 // ── 啟動 ──────────────────────────────────────────────────────────────────────
 async function init() {
   try {
     const resp = await fetch('stocks-latest.json', { cache: 'no-cache' });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
+    const offline = resp.headers.get('x-sw-cache') === '1';
+    market = data.market ?? null;
     dataDate = data.date;
+    exdiv = data.exdiv ?? {};
+    industries = data.industries ?? [];
+    inst = data.inst ?? {};
+    instDates = data.inst_dates ?? [];
     stocks = data.rows.map(r => Object.fromEntries(data.columns.map((c, i) => [c, r[i]])));
+    stockByCode = new Map(stocks.map(s => [s.code, s]));
     document.getElementById('data-date').textContent =
-      `${data.date} 收盤資料 · ${stocks.length} 支${data.has_valuation ? '' : ' · 本益比等估值尚未公布'}`;
+      `${offline ? `離線資料（${data.date}）` : `${data.date} 收盤資料`} · ${stocks.length} 支${data.has_valuation ? '' : ' · 本益比等估值尚未公布'}`;
   } catch {
     document.getElementById('data-date').textContent = '資料載入失敗，請稍後再試';
     document.getElementById('tab-picks').innerHTML =
-      '<p class="muted empty">資料載入失敗，請檢查網路後<button class="ghost" onclick="location.reload()">重新載入</button></p>';
+      '<p class="muted empty">目前無法取得資料，請檢查網路後<button class="ghost" onclick="location.reload()">重試</button></p>';
     return;
   }
+  showStaleBanner(dataDate);
   renderPicks();
   renderWatch();
   renderRules();
   renderAll();
+  importSharedRule();
 }
 init();
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
