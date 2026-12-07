@@ -342,11 +342,12 @@ function backtestHtml(res) {
     <p class="muted small">⚠️ 只有近 ${res.span} 個交易日、樣本少，參考價值有限；過去績效不代表未來。</p>`;
 }
 
-function toggleBacktest(i, btn) {
+// src：'p' 為內建推薦規則（PRESETS），其餘為自訂規則（rules）
+function toggleBacktest(src, i, btn) {
   const card = btn.closest('.card');
   const open = card.querySelector('.bt');
   if (open) { open.remove(); btn.setAttribute('aria-expanded', 'false'); return; }
-  card.insertAdjacentHTML('beforeend', `<div class="bt">${backtestHtml(backtestRule(rules[i]))}</div>`);
+  card.insertAdjacentHTML('beforeend', `<div class="bt">${backtestHtml(backtestRule((src === 'p' ? PRESETS : rules)[i]))}</div>`);
   btn.setAttribute('aria-expanded', 'true');
 }
 
@@ -753,7 +754,7 @@ function toggleWatchSummaryAll() {
 
 function renderPicks() {
   document.getElementById('tab-picks').innerHTML = watchSummary() + marketCard(market) + industryCard() + industryPicker() + PRESETS.map((p, i) =>
-    ruleCard(p, { actions: `<button class="ghost" onclick="copyPreset(${i})">複製成我的規則</button>` })).join('');
+    ruleCard(p, { actions: `<div class="actions"><button class="ghost" onclick="toggleBacktest('p', ${i}, this)" aria-expanded="false" aria-label="回測規則 ${esc(p.name)}">回測</button><button class="ghost" onclick="copyPreset(${i})">複製成我的規則</button></div>` })).join('');
 }
 
 function copyPreset(i) {
@@ -842,7 +843,7 @@ function renderRules() {
   el.innerHTML = toolbar + industryPicker() + (rules.length
     ? rules.map((r, i) => ruleCard(r, { actions: `
         <div class="actions">
-          <button class="ghost" onclick="toggleBacktest(${i}, this)" aria-expanded="false" aria-label="回測規則 ${esc(r.name)}">回測</button>
+          <button class="ghost" onclick="toggleBacktest('r', ${i}, this)" aria-expanded="false" aria-label="回測規則 ${esc(r.name)}">回測</button>
           <button class="ghost" onclick="shareRule(${i})" aria-label="分享規則 ${esc(r.name)}">分享連結</button>
           <button class="ghost" onclick="openEditor(${i})" aria-label="編輯規則 ${esc(r.name)}">編輯</button>
           <button class="ghost danger" onclick="deleteRule(${i})" aria-label="刪除規則 ${esc(r.name)}">刪除</button>
