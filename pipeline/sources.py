@@ -263,3 +263,38 @@ def twse_industries() -> dict[str, str]:
 def tpex_industries() -> dict[str, str]:
     """上櫃公司產業別：{代號: 產業名稱}。"""
     return _industry_rows(_get_json("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O"))
+
+
+def _alert_rows(data, flag: str) -> dict[str, dict]:
+    """注意股／處置股公告：以欄位名稱關鍵字比對代號與處置期間，格式不符時回傳空 dict。
+    回傳 {代號: {"flag": 注意|處置, "until": 處置結束日（注意股為 None）}}。"""
+    out = {}
+    for item in data if isinstance(data, list) else []:
+        if not isinstance(item, dict):
+            continue
+        k_code = next((k for k in item if "代號" in k or k.lower() in ("code", "securitiescompanycode")
+                       or "code" in k.lower()), None)
+        code = str(item.get(k_code, "")).strip() if k_code else ""
+        if not is_stock(code):
+            continue
+        until = None
+        if flag == "處置":
+            k_period = next((k for k in item if "期間" in k or "period" in k.lower()), None)
+            parts = re.split(r"[~～－—\-至]", str(item.get(k_period, ""))) if k_period else []
+            until = roc_to_iso(parts[-1]) if len(parts) >= 2 else None
+        out[code] = {"flag": flag, "until": until}
+    return out
+
+
+def twse_alerts() -> dict[str, dict]:
+    """上市注意股、處置股；處置優先（同一檔兩者皆有時只留處置）。"""
+    out = _alert_rows(_get_json("https://openapi.twse.com.tw/v1/announcement/notice"), "注意")
+    out.update(_alert_rows(_get_json("https://openapi.twse.com.tw/v1/announcement/punish"), "處置"))
+    return out
+
+
+def tpex_alerts() -> dict[str, dict]:
+    """上櫃注意股、處置股；處置優先。"""
+    out = _alert_rows(_get_json("https://www.tpex.org.tw/openapi/v1/tpex_trading_warning_information"), "注意")
+    out.update(_alert_rows(_get_json("https://www.tpex.org.tw/openapi/v1/tpex_disposal_information"), "處置"))
+    return out

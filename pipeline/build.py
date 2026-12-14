@@ -149,6 +149,17 @@ def fetch_industries(path: Path) -> dict[str, str]:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
+def fetch_alerts() -> dict[str, dict]:
+    """抓上市＋上櫃注意股／處置股；任一邊失敗只略過那一邊，不讓整個 pipeline 失敗。"""
+    rows = {}
+    for name, fn in (("上市", sources.twse_alerts), ("上櫃", sources.tpex_alerts)):
+        try:
+            rows.update(fn())
+        except Exception as e:
+            print(f"  {name}注意／處置股略過：{e}")
+    return rows
+
+
 def main():
     data_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -177,6 +188,8 @@ def main():
     industries = fetch_industries(data_dir / "industry.json")
     snapshot["industry"] = snapshot["code"].map(industries)
 
+    alerts = fetch_alerts()
+
     columns = list(snapshot.columns)
     rows = snapshot.astype(object).where(snapshot.notna(), None).values.tolist()
     rows = [[round(v, 2) if isinstance(v, float) else v for v in r] for r in rows]
@@ -187,6 +200,7 @@ def main():
         "has_valuation": has_valuation,
         "market": market_summary(history),
         "exdiv": exdiv,
+        "alerts": alerts,
         "industries": industry_summary(snapshot),
         "inst_dates": inst_days if inst else [],
         "inst": inst,

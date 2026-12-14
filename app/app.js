@@ -91,6 +91,8 @@ let stockByCode = new Map();  // 代號 → stock，載入資料時建立
 let market = null;   // 大盤概況（舊版 JSON 可能沒有）
 let industries = []; // 產業強弱 [{name, count, avg}]，由強到弱（舊版 JSON 可能沒有）
 let industryFilter = ''; // 目前選的產業（空字串 = 全部）
+let alerts = {}; // 注意股／處置股 {代號: {flag, until}}（舊版 JSON 可能沒有）
+let excludeAlerts = false; // 是否排除注意／處置股（預設只標示，不排除）
 let exdiv = {}; // 即將除權息 {代號: {date, kind, amount}}（舊版 JSON 可能沒有）
 let inst = {}, instDates = []; // 三大法人近 5 日買賣超（張）{代號: [[外資,投信,自營商]|null, ...]}（舊版 JSON 可能沒有）
 let dataDate = '';        // 資料日期（YYYY-MM-DD）
@@ -235,7 +237,7 @@ function passes(stock, c) {
 function applyRule(rule) {
   const { field, dir } = rule.sort;
   return stocks
-    .filter(s => (!industryFilter || s.industry === industryFilter) && rule.conditions.every(c => passes(s, c)) && s[field] != null)
+    .filter(s => (!industryFilter || s.industry === industryFilter) && !(excludeAlerts && alerts[s.code]) && rule.conditions.every(c => passes(s, c)) && s[field] != null)
     .sort((a, b) => dir === 'asc' ? a[field] - b[field] : b[field] - a[field])
     .slice(0, rule.limit);
 }
@@ -383,7 +385,7 @@ function stockRow(s, highlightField, isNew = false) {
     <li class="stock" data-code="${esc(s.code)}" tabindex="0" aria-expanded="false">
       <div class="stock-main">
         ${starButton(s)}
-        <div class="stock-name"><b>${esc(s.name)}</b> <span class="muted">${esc(s.code)} · ${esc(s.market)}${s.industry ? ` · ${esc(s.industry)}` : ''}</span>${exdivTag(s.code)}${isNew ? ' <span class="badge-new" aria-label="新進榜">新進榜</span>' : ''}</div>
+        <div class="stock-name"><b>${esc(s.name)}</b> <span class="muted">${esc(s.code)} · ${esc(s.market)}${s.industry ? ` · ${esc(s.industry)}` : ''}</span>${exdivTag(s.code)}${alertTag(s.code)}${isNew ? ' <span class="badge-new" aria-label="新進榜">新進榜</span>' : ''}</div>
         <div class="price">
           <span>${s.close}</span>
           <span class="${trendClass(s.change_pct)}">${s.change_pct > 0 ? '+' : ''}${fmt('change_pct', s.change_pct)}</span>
@@ -423,6 +425,23 @@ function volumeBars(vols) {
     return `<rect class="${i === v.length - 1 ? 'today' : ''}" x="${(i * (bw + G)).toFixed(1)}" y="${(H - h).toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}"/>`;
   }).join('');
   return `<svg class="volbars" viewBox="0 0 ${W} ${H}" role="img" aria-label="近 ${v.length} 日成交量，今日 ${v[v.length - 1]} 張">${bars}</svg>`;
+}
+
+// 注意股／處置股徽章：處置顯示結束日；排除勾選預設關閉
+function alertTag(code) {
+  const a = alerts[code];
+  if (!a) return '';
+  const until = a.until ? `（至 ${Number(a.until.slice(5, 7))}/${Number(a.until.slice(8))}）` : '';
+  return ` <span class="alert-tag ${a.flag === '處置' ? 'punish' : 'notice'}" title="${a.flag === '處置' ? '處置期間分盤撮合、可能預收款券' : '被列為注意股'}">${esc(a.flag)}股${until}</span>`;
+}
+function alertToggle() {
+  if (!Object.keys(alerts).length) return '';
+  return `<label class="small muted alert-toggle"><input type="checkbox" ${excludeAlerts ? 'checked' : ''} onchange="setExcludeAlerts(this.checked)"> 排除注意／處置股</label>`;
+}
+function setExcludeAlerts(on) {
+  excludeAlerts = on;
+  renderPicks();
+  renderRules();
 }
 
 // 即將除權息標籤：「6/18 除息 2.5 元」；7 天內加醒目樣式
@@ -734,7 +753,7 @@ function watchSummary() {
     return `<li class="watch-sum-row">
       <span><b>${esc(s.name)}</b> <span class="muted small">${esc(s.code)}</span></span>
       <span class="${trendClass(s.change_pct)}">${chg}</span>
-      ${exdivInfo(s.code)?.soon ? exdivTag(s.code) : ''}${targetTag(s)}
+      ${exdivInfo(s.code)?.soon ? exdivTag(s.code) : ''}${alertTag(s.code)}${targetTag(s)}
       ${pnl ? `<span class="small ${trendClass(pnl.pct)} watch-hit">損益 ${pnlText(pnl)}</span>` : ''}
       ${hit ? `<span class="small muted watch-hit">命中：${hit.map(esc).join('、')}</span>` : ''}</li>`;
   };
@@ -753,7 +772,7 @@ function toggleWatchSummaryAll() {
 }
 
 function renderPicks() {
-  document.getElementById('tab-picks').innerHTML = watchSummary() + marketCard(market) + industryCard() + industryPicker() + PRESETS.map((p, i) =>
+  document.getElementById('tab-picks').innerHTML = watchSummary() + marketCard(market) + industryCard() + industryPicker() + alertToggle() + PRESETS.map((p, i) =>
     ruleCard(p, { actions: `<div class="actions"><button class="ghost" onclick="toggleBacktest('p', ${i}, this)" aria-expanded="false" aria-label="回測規則 ${esc(p.name)}">回測</button><button class="ghost" onclick="copyPreset(${i})">複製成我的規則</button></div>` })).join('');
 }
 
@@ -840,7 +859,7 @@ function renderRules() {
       <button class="ghost" onclick="exportRules()">匯出</button>
       <button class="ghost" onclick="importRules()">匯入</button>
     </div>`;
-  el.innerHTML = toolbar + industryPicker() + (rules.length
+  el.innerHTML = toolbar + industryPicker() + alertToggle() + (rules.length
     ? rules.map((r, i) => ruleCard(r, { actions: `
         <div class="actions">
           <button class="ghost" onclick="toggleBacktest('r', ${i}, this)" aria-expanded="false" aria-label="回測規則 ${esc(r.name)}">回測</button>
@@ -1088,6 +1107,7 @@ async function init() {
     market = data.market ?? null;
     dataDate = data.date;
     exdiv = data.exdiv ?? {};
+    alerts = data.alerts ?? {};
     industries = data.industries ?? [];
     inst = data.inst ?? {};
     instDates = data.inst_dates ?? [];

@@ -180,3 +180,20 @@ def test_industry_summary_sorts_and_drops_small_groups():
     out = indicators.industry_summary(df)
     assert out == [{"name": "A", "count": 3, "avg": 2.0}, {"name": "B", "count": 3, "avg": -2.0}]
     assert indicators.industry_summary(pd.DataFrame({"close": [1]})) == []
+
+
+def test_alert_rows_parse_notice_and_disposition(monkeypatch):
+    notice = [{"Code": "2330", "Name": "台積電"}, {"Code": "0050", "Name": "ETF"}]
+    punish = [{"Code": "2317", "DispositionPeriod": "1151020~1151103"},
+              {"Code": "2454", "DispositionPeriod": "壞格式"}]
+    payloads = {"notice": notice, "punish": punish}
+    monkeypatch.setattr(sources, "_get_json", lambda url, tries=5: payloads[url.rsplit("/", 1)[-1]])
+    rows = sources.twse_alerts()
+    assert rows == {"2330": {"flag": "注意", "until": None},
+                    "2317": {"flag": "處置", "until": "2026-11-03"},
+                    "2454": {"flag": "處置", "until": None}}
+
+
+def test_alert_rows_ignores_bad_format():
+    assert sources._alert_rows({"oops": 1}, "注意") == {}
+    assert sources._alert_rows([{"foo": "bar"}], "處置") == {}

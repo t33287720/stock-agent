@@ -188,3 +188,8 @@ button.star[aria-pressed="true"] { color: #f59e0b; }
 
 .hit-actions { display: flex; gap: 8px; margin: 4px 0 8px; }
 .hit-actions button { font-size: 12px; padding: 4px 10px; }
+
+.alert-tag { font-size: .75rem; padding: 1px 6px; border-radius: 8px; white-space: nowrap; font-weight: 600; }
+.alert-tag.notice { background: #ffe9b5; color: #7a4b00; }
+.alert-tag.punish { background: #ffd6d6; color: #8a1010; }
+.alert-toggle { display: block; margin: 4px 0; }
