@@ -100,6 +100,7 @@ let rules = loadRules();
 let watchlist = loadWatch();   // 自選股代號陣列
 let holdings = loadHoldings(); // 買進成本 { 代號: {cost, shares} }，欄位皆可留空
 let targets = loadTargets();   // 目標價／停損價 { 代號: {target, stop} }，欄位皆可留空
+let notes = loadNotes();       // 個人備註 { 代號: 文字 }，每檔最多 NOTE_MAX 字
 
 function loadRules() {
   try { return JSON.parse(localStorage.getItem('stock-rules')) || []; } catch { return []; }
@@ -154,6 +155,24 @@ function cleanTargets(t, validCodes) {
   }
   return out;
 }
+const NOTE_MAX = 100;
+function loadNotes() {
+  try { return cleanNotes(JSON.parse(localStorage.getItem('stock-notes'))); } catch { return {}; }
+}
+function saveNotes() {
+  try { localStorage.setItem('stock-notes', JSON.stringify(notes)); } catch { /* 無痕模式等情況存不了 */ }
+}
+// 只保留非空字串備註，截到 NOTE_MAX 字
+function cleanNotes(n, validCodes) {
+  const out = {};
+  if (!n || typeof n !== 'object' || Array.isArray(n)) return out;
+  for (const [code, v] of Object.entries(n)) {
+    if (validCodes && !validCodes.has(code)) continue;
+    const text = typeof v === 'string' ? v.trim().slice(0, NOTE_MAX) : '';
+    if (text) out[code] = text;
+  }
+  return out;
+}
 // 最新收盤價是否觸及目標價（'target'）或停損價（'stop'）；都沒觸及回傳 null
 function targetStatus(s) {
   const t = targets[s.code];
@@ -205,7 +224,7 @@ function newEntryCodes(rule, hits) {
   return new Set(prev ? codes.filter(c => !prev.includes(c)) : []);
 }
 
-// 匯出 / 匯入格式：{ rules, watchlist, holdings, targets }；相容舊版純規則陣列。回傳 null 代表格式不正確
+// 匯出 / 匯入格式：{ rules, watchlist, holdings, targets, notes }；相容舊版純規則陣列。回傳 null 代表格式不正確
 function parseBackup(text, validCodes) {
   let data;
   try { data = JSON.parse(text); } catch { return null; }
@@ -221,6 +240,7 @@ function parseBackup(text, validCodes) {
     watchlist: [...new Set(rawWatch)].filter(c => validCodes.has(c)),
     holdings: cleanHoldings(data.holdings, validCodes),
     targets: cleanTargets(data.targets, validCodes),
+    notes: cleanNotes(data.notes, validCodes),
   };
 }
 
@@ -491,7 +511,7 @@ function stockDetail(s) {
   const ratio = typeof s.vol_ratio === 'number'
     ? `量比 <b class="${s.vol_ratio > 1.5 ? 'vol-hot' : ''}">${s.vol_ratio.toFixed(2)}</b> 倍` : '量比 —';
   const vlegend = vchart ? `<span class="muted spark-legend">近 20 日成交量（張）· 最右為今日 · ${ratio}</span>` : '';
-  return `<div class="detail">${chart}${legend}${vchart}${vlegend}${rangeBar(s.range)}${cells}${instTable(s.code)}
+  return `<div class="detail">${chart}${legend}${vchart}${vlegend}${rangeBar(s.range)}${cells}${instTable(s.code)}${notes[s.code] ? `<div class="small note-line">📝 ${esc(notes[s.code])}</div>` : ''}
     <button type="button" class="ghost cmp-btn" data-code="${esc(s.code)}" aria-pressed="${compareList.includes(s.code)}">${compareList.includes(s.code) ? '移出比較' : '加入比較'}</button>
     <a href="https://tw.stock.yahoo.com/quote/${encodeURIComponent(s.code)}" target="_blank" rel="noopener">在 Yahoo 股市看走勢圖 ↗</a></div>`;
 }
@@ -614,6 +634,7 @@ function toggleWatch(code) {
   saveWatch();
   if (i >= 0 && holdings[code]) { delete holdings[code]; saveHoldings(); }
   if (i >= 0 && targets[code]) { delete targets[code]; saveTargets(); }
+  if (i >= 0 && notes[code]) { delete notes[code]; saveNotes(); }
   const on = i < 0;
   const name = stockByCode.get(code)?.name ?? code;
   document.querySelectorAll('button.star').forEach(b => {
@@ -824,13 +845,14 @@ function holdingForm(s) {
   const h = holdings[s.code] ?? {};
   const tg = targets[s.code] ?? {};
   const pnl = holdingPnl(s, h);
-  return `<li class="holding-row"><details ${h.cost || h.shares || targets[s.code] ? 'open' : ''}>
-    <summary class="small">${pnl ? `<span class="${trendClass(pnl.pct)}">損益 ${pnlText(pnl)}</span>` : '填入成本與目標價'}${targetTag(s)}</summary>
+  return `<li class="holding-row"><details ${h.cost || h.shares || targets[s.code] || notes[s.code] ? 'open' : ''}>
+    <summary class="small">${pnl ? `<span class="${trendClass(pnl.pct)}">損益 ${pnlText(pnl)}</span>` : '填入成本與目標價'}${targetTag(s)}${notes[s.code] ? `<div class="note-line">📝 ${esc(notes[s.code])}</div>` : ''}</summary>
     <form class="holding-form" onsubmit="saveHolding(event, '${esc(s.code)}')">
       <label class="small">均價 <input name="cost" type="number" inputmode="decimal" min="0" step="any" value="${h.cost ?? ''}"></label>
       <label class="small">股數 <input name="shares" type="number" inputmode="numeric" min="0" step="1" value="${h.shares ?? ''}"></label>
       <label class="small">目標價 <input name="target" type="number" inputmode="decimal" min="0" step="any" value="${tg.target ?? ''}"></label>
       <label class="small">停損價 <input name="stop" type="number" inputmode="decimal" min="0" step="any" value="${tg.stop ?? ''}"></label>
+      <label class="small note-field">備註 <input name="note" type="text" maxlength="${NOTE_MAX}" placeholder="例如：買進理由、觀察重點" value="${esc(notes[s.code] ?? '')}"></label>
       <button type="submit" class="ghost">儲存</button>
     </form>
     <div class="small muted">損益為概估，未含手續費與證交稅；目標價／停損價只在開啟 App 時以最新收盤價比對，不會主動通知；資料只存在這支手機的瀏覽器。</div>
@@ -846,6 +868,9 @@ function saveHolding(e, code) {
   const nt = cleanTargets({ [code]: { target: f.target.value, stop: f.stop.value } });
   if (nt[code]) targets[code] = nt[code]; else delete targets[code];
   saveTargets();
+  const nn = cleanNotes({ [code]: f.note.value });
+  if (nn[code]) notes[code] = nn[code]; else delete notes[code];
+  saveNotes();
   renderWatch();
   renderPicks();
 }
@@ -882,7 +907,7 @@ function exportRules() {
     alert('目前沒有規則或自選股可以匯出。');
     return;
   }
-  const text = JSON.stringify({ rules, watchlist, holdings, targets });
+  const text = JSON.stringify({ rules, watchlist, holdings, targets, notes });
   navigator.clipboard?.writeText(text).then(
     () => alert('規則與自選股已複製，可以貼到記事本保存，或在另一支手機「匯入」。'),
     () => prompt('複製下面這段文字保存：', text));
@@ -903,8 +928,10 @@ function importRules() {
   saveRules();
   saveWatch();
   for (const [c, v] of Object.entries(incoming.targets)) if (!targets[c]) targets[c] = v;
+  for (const [c, v] of Object.entries(incoming.notes)) if (!notes[c]) notes[c] = v;
   saveHoldings();
   saveTargets();
+  saveNotes();
   renderRules();
   renderWatch();
   renderPicks();

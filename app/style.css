@@ -193,3 +193,7 @@ button.star[aria-pressed="true"] { color: #f59e0b; }
 .alert-tag.notice { background: #ffe9b5; color: #7a4b00; }
 .alert-tag.punish { background: #ffd6d6; color: #8a1010; }
 .alert-toggle { display: block; margin: 4px 0; }
+
+.note-line { margin-top: 2px; word-break: break-all; }
+.note-field { flex: 1 1 100%; }
+.note-field input { width: calc(100% - 3.5em); }

@@ -37,7 +37,7 @@ def test_share_rule_roundtrip_and_rejects_bad_input():
     end_pb = src.index("// ── 規則邏輯")
     js = (
         "const FIELDS={yield:{label:'殖利率'},k:{label:'K'}};\n"
-        "function cleanHoldings(){return {};}function cleanTargets(){return {};}\n"
+        "function cleanHoldings(){return {};}function cleanTargets(){return {};}function cleanNotes(){return {};}\n"
         + src[start_pb:end_pb] + src[start:end]
         + """
 const r={name:'高殖利率 測試',conditions:[{field:'yield',op:'>=',value:5}],sort:{field:'yield',dir:'desc'},limit:10};
