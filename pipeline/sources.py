@@ -298,3 +298,39 @@ def tpex_alerts() -> dict[str, dict]:
     out = _alert_rows(_get_json("https://www.tpex.org.tw/openapi/v1/tpex_trading_warning_information"), "注意")
     out.update(_alert_rows(_get_json("https://www.tpex.org.tw/openapi/v1/tpex_disposal_information"), "處置"))
     return out
+
+
+def _revenue_rows(data) -> dict[str, dict]:
+    """月營收公開資料：以欄位名稱關鍵字比對代號、資料年月、去年同月增減(%)、上月比較增減(%)。
+    回傳 {代號: {"yoy": 年增率, "mom": 月增率, "month": "YYYY-MM"}}；格式不符時回傳空 dict。"""
+    out = {}
+    for item in data if isinstance(data, list) else []:
+        if not isinstance(item, dict):
+            continue
+        k_code = next((k for k in item if "代號" in k), None)
+        k_yoy = next((k for k in item if "去年同月增減" in k), None)
+        k_mom = next((k for k in item if "上月比較增減" in k), None)
+        k_month = next((k for k in item if "資料年月" in k), None)
+        code = str(item.get(k_code, "")).strip() if k_code else ""
+        if not is_stock(code) or not (k_yoy or k_mom):
+            continue
+        yoy = _num(item.get(k_yoy)) if k_yoy else None
+        mom = _num(item.get(k_mom)) if k_mom else None
+        if yoy is None and mom is None:
+            continue
+        month = None
+        m = re.fullmatch(r"(\d{2,3})(\d{2})", str(item.get(k_month, "")).strip()) if k_month else None
+        if m:
+            month = f"{int(m.group(1)) + 1911}-{m.group(2)}"
+        out[code] = {"yoy": yoy, "mom": mom, "month": month}
+    return out
+
+
+def twse_revenue() -> dict[str, dict]:
+    """上市公司最新月營收年增／月增率。"""
+    return _revenue_rows(_get_json("https://openapi.twse.com.tw/v1/opendata/t187ap05_L"))
+
+
+def tpex_revenue() -> dict[str, dict]:
+    """上櫃公司最新月營收年增／月增率。"""
+    return _revenue_rows(_get_json("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O"))

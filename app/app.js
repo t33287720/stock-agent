@@ -15,6 +15,8 @@ const FIELDS = {
   pe:           { label: '本益比',          unit: '倍' },
   pb:           { label: '股價淨值比',      unit: '倍' },
   yield:        { label: '殖利率',          unit: '%' },
+  rev_yoy:      { label: '月營收年增率',    unit: '%' },   // 每月更新一次，資料月份見 rev_month
+  rev_mom:      { label: '月營收月增率',    unit: '%' },
   rsi:          { label: 'RSI(14)',         unit: '' },
   k:            { label: 'K 值',            unit: '' },
   d:            { label: 'D 值',            unit: '' },
@@ -73,6 +75,17 @@ const PRESETS = [
       { field: 'avg_lots_20', op: '>=', value: 1000 },
     ],
     sort: { field: 'ret_20d', dir: 'desc' }, limit: 10,
+  },
+  {
+    name: '營收強勢',
+    desc: '最新月營收年增 > 20%、月增 > 0，且成交量不弱（月營收每月 10 日前後更新）',
+    conditions: [
+      { field: 'rev_yoy', op: '>=', value: 20 },
+      { field: 'rev_mom', op: '>=', value: 0 },
+      { field: 'vol_ratio', op: '>=', value: 0.8 },
+      { field: 'avg_lots_20', op: '>=', value: 500 },
+    ],
+    sort: { field: 'rev_yoy', dir: 'desc' }, limit: 10,
   },
   {
     name: '超跌反彈觀察',
@@ -266,7 +279,7 @@ function applyRule(rule) {
 // 只用 JSON 裡每支股票近 60 日的收盤（spark）與成交量（vols）重算各天指標，
 // 對過去每一天套用同一條規則，看選出的股票隔 1／5／10 日的平均漲跌與勝率。
 // 需要最高／最低價、估值或超過 60 日資料的條件算不出來，回測時略過（畫面會標示）。
-const BT_SKIP = new Set(['k', 'd', 'kd_cross', 'pe', 'pb', 'yield', 'ma60', 'above_ma60', 'from_high_60']);
+const BT_SKIP = new Set(['k', 'd', 'kd_cross', 'pe', 'pb', 'yield', 'rev_yoy', 'rev_mom', 'ma60', 'above_ma60', 'from_high_60']);
 const BT_HORIZONS = [1, 5, 10];
 
 // 逐日指標序列（與 pipeline/indicators.py 同公式；只有 60 日起算，RSI／MACD 與正式值略有差異）
@@ -503,8 +516,10 @@ function rangeBar(r) {
 }
 
 function stockDetail(s) {
-  const cells = Object.keys(FIELDS).map(f =>
-    `<div><span class="muted">${esc(FIELDS[f].label)}</span><span>${fmt(f, s[f])}</span></div>`).join('');
+  const cells = Object.keys(FIELDS).map(f => {
+    const month = (f === 'rev_yoy' || f === 'rev_mom') && s.rev_month && s[f] != null ? `（${esc(s.rev_month)}）` : '';
+    return `<div><span class="muted">${esc(FIELDS[f].label)}${month}</span><span>${fmt(f, s[f])}</span></div>`;
+  }).join('');
   const chart = sparkline(s.spark, s.ma20, s.ma60);
   const legend = chart ? '<span class="muted spark-legend">近 60 日收盤 · 虛線：月線／季線</span>' : '';
   const vchart = volumeBars(s.vols);

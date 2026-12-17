@@ -197,3 +197,21 @@ def test_alert_rows_parse_notice_and_disposition(monkeypatch):
 def test_alert_rows_ignores_bad_format():
     assert sources._alert_rows({"oops": 1}, "注意") == {}
     assert sources._alert_rows([{"foo": "bar"}], "處置") == {}
+
+
+def test_revenue_rows_parse_by_field_name_and_skip_missing():
+    data = [{"資料年月": "11511", "公司代號": "2330", "營業收入-上月比較增減(%)": "-3.5",
+             "營業收入-去年同月增減(%)": "25.12"},
+            {"資料年月": "11511", "公司代號": "2317", "營業收入-上月比較增減(%)": "-",
+             "營業收入-去年同月增減(%)": "-"},
+            {"資料年月": "11511", "公司代號": "0050", "營業收入-去年同月增減(%)": "9"}]
+    assert sources._revenue_rows(data) == {"2330": {"yoy": 25.12, "mom": -3.5, "month": "2026-11"}}
+    assert sources._revenue_rows({"oops": 1}) == {}
+
+
+def test_add_revenue_merges_and_leaves_gaps():
+    import build
+    snap = pd.DataFrame({"code": ["2330", "1101"]})
+    out = build.add_revenue(snap, {"2330": {"yoy": 25.1, "mom": None, "month": "2026-11"}})
+    assert out.loc[0, "rev_yoy"] == 25.1 and pd.isna(out.loc[0, "rev_mom"])
+    assert pd.isna(out.loc[1, "rev_yoy"]) and pd.isna(out.loc[1, "rev_month"])

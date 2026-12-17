@@ -160,6 +160,30 @@ def fetch_alerts() -> dict[str, dict]:
     return rows
 
 
+def fetch_revenue(path: Path) -> dict[str, dict]:
+    """上市＋上櫃月營收；成功就更新快取，失敗沿用上次的檔案（沒有就回傳空 dict），不讓整個 pipeline 失敗。"""
+    rows = {}
+    for name, fn in (("上市", sources.twse_revenue), ("上櫃", sources.tpex_revenue)):
+        try:
+            rows.update(fn())
+        except Exception as e:
+            print(f"  {name}月營收略過：{e}")
+    if rows:
+        path.write_text(json.dumps(rows, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        return rows
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def add_revenue(snapshot: pd.DataFrame, revenue: dict[str, dict]) -> pd.DataFrame:
+    """把月營收年增率（rev_yoy）、月增率（rev_mom）與資料月份（rev_month）併進快照；沒資料的股票為空值。"""
+    snapshot = snapshot.copy()
+    for col, key in (("rev_yoy", "yoy"), ("rev_mom", "mom"), ("rev_month", "month")):
+        snapshot[col] = snapshot["code"].map(lambda c, k=key: (revenue.get(c) or {}).get(k))
+    for col in ("rev_yoy", "rev_mom"):
+        snapshot[col] = pd.to_numeric(snapshot[col], errors="coerce")
+    return snapshot
+
+
 def main():
     data_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -189,6 +213,8 @@ def main():
     snapshot["industry"] = snapshot["code"].map(industries)
 
     alerts = fetch_alerts()
+
+    snapshot = add_revenue(snapshot, fetch_revenue(data_dir / "revenue.json"))
 
     columns = list(snapshot.columns)
     rows = snapshot.astype(object).where(snapshot.notna(), None).values.tolist()
