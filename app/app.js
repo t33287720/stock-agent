@@ -665,6 +665,7 @@ function toggleWatch(code) {
 function ruleCard(rule, { actions = '' } = {}) {
   const hits = applyRule(rule);
   const fresh = newEntryCodes(rule, hits);
+  const hitAttrs = `data-rule="${esc(rule.name)}" data-codes="${hits.map(s => s.code).join(',')}"`;
   return `
     <article class="card">
       <div class="card-head">
@@ -675,7 +676,7 @@ function ruleCard(rule, { actions = '' } = {}) {
         </div>
         ${actions}
       </div>
-      ${hits.length ? `<div class="hit-actions"><button class="ghost" data-rule="${esc(rule.name)}" data-codes="${hits.map(s => s.code).join(',')}" onclick="copyHits(this)">複製代號</button><button class="ghost" data-rule="${esc(rule.name)}" data-codes="${hits.map(s => s.code).join(',')}" onclick="exportHitsCsv(this)">匯出 CSV</button></div><ol class="list">${hits.map(s => stockRow(s, rule.sort.field, fresh.has(s.code))).join('')}</ol>`
+      ${hits.length ? `<div class="hit-actions"><button class="ghost" ${hitAttrs} onclick="copyHits(this)">複製代號</button><button class="ghost" ${hitAttrs} onclick="exportHitsCsv(this)">匯出 CSV</button></div><ol class="list">${hits.map(s => stockRow(s, rule.sort.field, fresh.has(s.code))).join('')}</ol>`
                     : '<p class="muted empty">今天沒有符合條件的股票</p>'}
     </article>`;
 }
