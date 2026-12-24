@@ -334,3 +334,55 @@ def twse_revenue() -> dict[str, dict]:
 def tpex_revenue() -> dict[str, dict]:
     """上櫃公司最新月營收年增／月增率。"""
     return _revenue_rows(_get_json("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O"))
+
+
+def _margin_from_fields(fields: list[str], rows: list[list]) -> dict[str, dict]:
+    """依欄位順序解析融資融券：融資、融券各有一組「前日餘額／今日餘額」，第一組為融資、第二組為融券。
+    回傳 {代號: {margin, margin_chg, short}}（單位：張）。欄位對不上時回傳空 dict。"""
+    fields = [f.strip() for f in fields]
+    code_i = _find(fields, "代號")
+    today_idx = [i for i, f in enumerate(fields) if "今日餘額" in f]
+    prev_idx = [i for i, f in enumerate(fields) if "前日餘額" in f]
+    if code_i is None or len(today_idx) < 2 or len(prev_idx) < 2:
+        return {}
+    out = {}
+    for r in rows:
+        code = str(r[code_i]).strip()
+        margin, margin_prev, short = _num(r[today_idx[0]]), _num(r[prev_idx[0]]), _num(r[today_idx[1]])
+        if is_stock(code) and None not in (margin, margin_prev, short):
+            out[code] = {"margin": margin, "margin_chg": margin - margin_prev, "short": short}
+    return out
+
+
+def twse_margin(day: date) -> dict[str, dict]:
+    """上市股票某一天的融資融券餘額（張）。沒資料或格式不符時回傳空 dict。"""
+    data = _get_json("https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN"
+                     f"?date={day:%Y%m%d}&selectType=STOCK&response=json")
+    if data.get("stat") != "OK":
+        return {}
+    tables = data.get("tables") or [data]
+    for t in tables:
+        out = _margin_from_fields(t.get("fields", []), t.get("data", []))
+        if out:
+            return out
+    return {}
+
+
+def tpex_margin(day: date) -> dict[str, dict]:
+    """上櫃股票融資融券餘額（張）；openapi 欄位以關鍵字比對，資料日期不是 day 或格式不符時回傳空 dict。"""
+    data = _get_json("https://www.tpex.org.tw/openapi/v1/tpex_margin_balance")
+    roc_day = f"{day.year - 1911}{day:%m%d}"
+    out = {}
+    for item in data if isinstance(data, list) else []:
+        if item.get("Date") not in (None, roc_day):
+            continue
+        keys = list(item)
+
+        def pick(*kw):
+            k = next((k for k in keys if all(w.lower() in k.lower() for w in kw)), None)
+            return _num(item.get(k)) if k else None
+        margin, prev, short = pick("margin", "balance"), pick("margin", "previous"), pick("short", "balance")
+        code = str(item.get("SecuritiesCompanyCode", "")).strip()
+        if is_stock(code) and None not in (margin, prev, short):
+            out[code] = {"margin": margin, "margin_chg": margin - prev, "short": short}
+    return out

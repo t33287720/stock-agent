@@ -17,6 +17,10 @@ const FIELDS = {
   yield:        { label: '殖利率',          unit: '%' },
   rev_yoy:      { label: '月營收年增率',    unit: '%' },   // 每月更新一次，資料月份見 rev_month
   rev_mom:      { label: '月營收月增率',    unit: '%' },
+  margin:       { label: '融資餘額',        unit: '張' },
+  margin_chg:   { label: '融資增減（今日）', unit: '張' },
+  short:        { label: '融券餘額',        unit: '張' },
+  short_ratio:  { label: '券資比',          unit: '%' },
   rsi:          { label: 'RSI(14)',         unit: '' },
   k:            { label: 'K 值',            unit: '' },
   d:            { label: 'D 值',            unit: '' },
@@ -279,7 +283,7 @@ function applyRule(rule) {
 // 只用 JSON 裡每支股票近 60 日的收盤（spark）與成交量（vols）重算各天指標，
 // 對過去每一天套用同一條規則，看選出的股票隔 1／5／10 日的平均漲跌與勝率。
 // 需要最高／最低價、估值或超過 60 日資料的條件算不出來，回測時略過（畫面會標示）。
-const BT_SKIP = new Set(['k', 'd', 'kd_cross', 'pe', 'pb', 'yield', 'rev_yoy', 'rev_mom', 'ma60', 'above_ma60', 'from_high_60']);
+const BT_SKIP = new Set(['k', 'd', 'kd_cross', 'pe', 'pb', 'yield', 'rev_yoy', 'rev_mom', 'margin', 'margin_chg', 'short', 'short_ratio', 'ma60', 'above_ma60', 'from_high_60']);
 const BT_HORIZONS = [1, 5, 10];
 
 // 逐日指標序列（與 pipeline/indicators.py 同公式；只有 60 日起算，RSI／MACD 與正式值略有差異）

@@ -215,3 +215,22 @@ def test_add_revenue_merges_and_leaves_gaps():
     out = build.add_revenue(snap, {"2330": {"yoy": 25.1, "mom": None, "month": "2026-11"}})
     assert out.loc[0, "rev_yoy"] == 25.1 and pd.isna(out.loc[0, "rev_mom"])
     assert pd.isna(out.loc[1, "rev_yoy"]) and pd.isna(out.loc[1, "rev_month"])
+
+
+def test_margin_from_fields_first_group_is_margin_second_is_short():
+    fields = ["代號", "名稱", "買進", "賣出", "現金償還", "前日餘額", "今日餘額", "限額",
+              "買進", "賣出", "現券償還", "前日餘額", "今日餘額", "限額", "資券互抵"]
+    rows = [["2330", "台積電", "1", "1", "0", "1,000", "1,200", "9", "0", "0", "0", "30", "60", "9", "0"],
+            ["0050", "ETF", "1", "1", "0", "5", "6", "9", "0", "0", "0", "1", "2", "9", "0"],
+            ["1101", "台泥", "1", "1", "0", "-", "10", "9", "0", "0", "0", "1", "2", "9", "0"]]
+    assert sources._margin_from_fields(fields, rows) == {"2330": {"margin": 1200, "margin_chg": 200, "short": 60}}
+    assert sources._margin_from_fields(["代號", "今日餘額"], rows) == {}
+
+
+def test_add_margin_computes_ratio_and_handles_zero_margin():
+    import build
+    snap = pd.DataFrame({"code": ["2330", "1101", "2317"]})
+    out = build.add_margin(snap, {"2330": {"margin": 1200, "margin_chg": 200, "short": 60},
+                                  "1101": {"margin": 0, "margin_chg": 0, "short": 5}})
+    assert out.loc[0, "short_ratio"] == 5.0 and out.loc[0, "margin_chg"] == 200
+    assert pd.isna(out.loc[1, "short_ratio"]) and pd.isna(out.loc[2, "margin"])

@@ -184,6 +184,26 @@ def add_revenue(snapshot: pd.DataFrame, revenue: dict[str, dict]) -> pd.DataFram
     return snapshot
 
 
+def fetch_margin(day: date) -> dict[str, dict]:
+    """上市＋上櫃融資融券餘額；任何一邊失敗就略過那邊，不讓整個 pipeline 失敗。"""
+    rows = {}
+    for name, fn in (("上市", sources.twse_margin), ("上櫃", sources.tpex_margin)):
+        try:
+            rows.update(fn(day))
+        except Exception as e:
+            print(f"  {name}融資融券略過：{e}")
+    return rows
+
+
+def add_margin(snapshot: pd.DataFrame, margin: dict[str, dict]) -> pd.DataFrame:
+    """併入融資餘額（margin）、融資增減（margin_chg）、融券餘額（short）與券資比（short_ratio，%）。"""
+    snapshot = snapshot.copy()
+    for col in ("margin", "margin_chg", "short"):
+        snapshot[col] = pd.to_numeric(snapshot["code"].map(lambda c, k=col: (margin.get(c) or {}).get(k)), errors="coerce")
+    snapshot["short_ratio"] = (snapshot["short"] / snapshot["margin"].where(snapshot["margin"] > 0) * 100).round(2)
+    return snapshot
+
+
 def main():
     data_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -215,6 +235,8 @@ def main():
     alerts = fetch_alerts()
 
     snapshot = add_revenue(snapshot, fetch_revenue(data_dir / "revenue.json"))
+
+    snapshot = add_margin(snapshot, fetch_margin(latest_day))
 
     columns = list(snapshot.columns)
     rows = snapshot.astype(object).where(snapshot.notna(), None).values.tolist()
