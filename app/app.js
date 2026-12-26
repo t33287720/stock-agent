@@ -519,6 +519,53 @@ function rangeBar(r) {
     <span class="muted spark-legend">近 ${r.days} 日高低區間 · ${text}</span></div>`;
 }
 
+// ── 同業比較（純前端計算；同產業不足 PEER_MIN 檔或「其他」類不顯示）──────────────
+const PEER_MIN = 5;
+const PEER_FIELDS = [
+  { f: 'pe', better: 'low', positiveOnly: true },
+  { f: 'yield', better: 'high', positiveOnly: false },
+  { f: 'ret_20d', better: 'high', positiveOnly: false },
+];
+function medianOf(sorted) {
+  const n = sorted.length, m = n >> 1;
+  return n % 2 ? sorted[m] : (sorted[m - 1] + sorted[m]) / 2;
+}
+// 回傳 Map<產業, { 欄位: 由小到大的有效數值陣列 }>
+function buildPeerStats(list) {
+  const out = new Map();
+  for (const s of list) {
+    if (!s.industry || s.industry === '其他') continue;
+    let o = out.get(s.industry);
+    if (!o) out.set(s.industry, o = Object.fromEntries(PEER_FIELDS.map(p => [p.f, []])));
+    for (const p of PEER_FIELDS) {
+      const v = s[p.f];
+      if (typeof v === 'number' && Number.isFinite(v) && (!p.positiveOnly || v > 0)) o[p.f].push(v);
+    }
+  }
+  for (const o of out.values()) for (const k in o) o[k].sort((a, b) => a - b);
+  return out;
+}
+// 回傳 { median, n, pct }：pct 為「較好」的前 N%（1～100，越小越好）；資料不足回傳 null
+function peerRank(sortedVals, v, better, positiveOnly) {
+  if (!sortedVals || sortedVals.length < PEER_MIN || typeof v !== 'number' || !Number.isFinite(v) || (positiveOnly && v <= 0)) return null;
+  const n = sortedVals.length;
+  const ahead = sortedVals.filter(x => better === 'low' ? x < v : x > v).length;
+  return { median: medianOf(sortedVals), n, pct: Math.max(1, Math.ceil((ahead + 1) / n * 100)) };
+}
+let peerStats = null;
+function peerSection(s) {
+  peerStats ??= buildPeerStats(stocks);
+  const o = peerStats.get(s.industry);
+  if (!o) return '';
+  const rows = PEER_FIELDS.map(p => {
+    const r = peerRank(o[p.f], s[p.f], p.better, p.positiveOnly);
+    if (!r) return '';
+    const cls = r.pct <= 25 ? 'peer-good' : r.pct > 75 ? 'peer-bad' : '';
+    return `<div><span class="muted">${esc(FIELDS[p.f].label)} ${fmt(p.f, s[p.f])}</span><span>同業中位 ${fmt(p.f, +r.median.toFixed(2))} · <b class="${cls}">前 ${r.pct}%</b></span></div>`;
+  }).join('');
+  return rows ? `<div class="peer"><span class="muted spark-legend">同產業「${esc(s.industry)}」比較（${o.pe.length >= PEER_MIN ? o.pe.length : o.yield.length} 檔參考 · 前 N% 為較好）</span>${rows}</div>` : '';
+}
+
 function stockDetail(s) {
   const cells = Object.keys(FIELDS).map(f => {
     const month = (f === 'rev_yoy' || f === 'rev_mom') && s.rev_month && s[f] != null ? `（${esc(s.rev_month)}）` : '';
@@ -530,7 +577,7 @@ function stockDetail(s) {
   const ratio = typeof s.vol_ratio === 'number'
     ? `量比 <b class="${s.vol_ratio > 1.5 ? 'vol-hot' : ''}">${s.vol_ratio.toFixed(2)}</b> 倍` : '量比 —';
   const vlegend = vchart ? `<span class="muted spark-legend">近 20 日成交量（張）· 最右為今日 · ${ratio}</span>` : '';
-  return `<div class="detail">${chart}${legend}${vchart}${vlegend}${rangeBar(s.range)}${cells}${instTable(s.code)}${notes[s.code] ? `<div class="small note-line">📝 ${esc(notes[s.code])}</div>` : ''}
+  return `<div class="detail">${chart}${legend}${vchart}${vlegend}${rangeBar(s.range)}${peerSection(s)}${cells}${instTable(s.code)}${notes[s.code] ? `<div class="small note-line">📝 ${esc(notes[s.code])}</div>` : ''}
     <button type="button" class="ghost cmp-btn" data-code="${esc(s.code)}" aria-pressed="${compareList.includes(s.code)}">${compareList.includes(s.code) ? '移出比較' : '加入比較'}</button>
     <a href="https://tw.stock.yahoo.com/quote/${encodeURIComponent(s.code)}" target="_blank" rel="noopener">在 Yahoo 股市看走勢圖 ↗</a></div>`;
 }
@@ -1160,6 +1207,7 @@ async function init() {
     instDates = data.inst_dates ?? [];
     stocks = data.rows.map(r => Object.fromEntries(data.columns.map((c, i) => [c, r[i]])));
     stockByCode = new Map(stocks.map(s => [s.code, s]));
+    peerStats = null;
     document.getElementById('data-date').textContent =
       `${offline ? `離線資料（${data.date}）` : `${data.date} 收盤資料`} · ${stocks.length} 支${data.has_valuation ? '' : ' · 本益比等估值尚未公布'}`;
   } catch {

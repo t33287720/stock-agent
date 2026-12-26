@@ -51,3 +51,35 @@ console.log('ok');
     )
     out = subprocess.run([node, "-e", js], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
+
+
+def test_peer_stats_median_and_rank():
+    """同業比較：中位數、百分位、樣本不足與負本益比排除（需要 node，沒有就略過）。"""
+    import shutil
+    import subprocess
+    import pytest
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("no node")
+    src = (APP / "app.js").read_text(encoding="utf-8")
+    start = src.index("const PEER_MIN")
+    end = src.index("let peerStats")
+    js = (
+        src[start:end]
+        + """
+const L=[10,12,14,16,18].map((pe,i)=>({industry:'A',pe,yield:i,ret_20d:null}));
+L.push({industry:'A',pe:-3,yield:null,ret_20d:null},{industry:'其他',pe:5},{industry:'B',pe:5});
+const st=buildPeerStats(L);
+if(st.has('其他'))throw new Error('other');
+if(st.get('A').pe.length!==5)throw new Error('neg pe');
+const r=peerRank(st.get('A').pe,10,'low',true);
+if(r.median!==14||r.pct!==20)throw new Error(JSON.stringify(r));
+if(peerRank(st.get('A').pe,18,'low',true).pct!==100)throw new Error('worst');
+if(peerRank(st.get('B').pe,5,'low',true)!==null)throw new Error('small');
+if(peerRank(st.get('A').pe,-1,'low',true)!==null)throw new Error('negv');
+console.log('ok');
+"""
+    )
+    out = subprocess.run([node, "-e", js], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
