@@ -197,3 +197,8 @@ button.star[aria-pressed="true"] { color: #f59e0b; }
 .note-line { margin-top: 2px; word-break: break-all; }
 .note-field { flex: 1 1 100%; }
 .note-field input { width: calc(100% - 3.5em); }
+
+.detail .peer { grid-column: 1 / -1; display: grid; gap: 2px; margin: 4px 0; }
+.detail .peer > div { display: flex; justify-content: space-between; gap: 8px; }
+.peer-good { color: var(--up); }
+.peer-bad { color: var(--down); }
