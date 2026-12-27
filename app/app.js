@@ -29,6 +29,8 @@ const FIELDS = {
   ma5:          { label: '5 日均線',        unit: '元' },
   ma20:         { label: '20 日均線（月線）', unit: '元' },
   ma60:         { label: '60 日均線（季線）', unit: '元' },
+  up_streak:    { label: '連續收紅天數',    unit: '天' },   // 上限 20
+  new_high_20:  { label: '收盤創 20 日新高', bool: true },
   above_ma20:   { label: '站上月線',        bool: true },
   above_ma60:   { label: '站上季線',        bool: true },
   kd_cross:     { label: '今日 KD 黃金交叉', bool: true },
@@ -79,6 +81,16 @@ const PRESETS = [
       { field: 'avg_lots_20', op: '>=', value: 1000 },
     ],
     sort: { field: 'ret_20d', dir: 'desc' }, limit: 10,
+  },
+  {
+    name: '突破創高',
+    desc: '收盤創 20 日新高、量比 ≥ 1.5，依連續收紅天數排序（屬追高型策略，未還原除權息，請留意回檔風險）',
+    conditions: [
+      { field: 'new_high_20', op: 'is', value: true },
+      { field: 'vol_ratio', op: '>=', value: 1.5 },
+      { field: 'avg_lots_20', op: '>=', value: 1000 },
+    ],
+    sort: { field: 'up_streak', dir: 'desc' }, limit: 10,
   },
   {
     name: '營收強勢',
@@ -283,7 +295,7 @@ function applyRule(rule) {
 // 只用 JSON 裡每支股票近 60 日的收盤（spark）與成交量（vols）重算各天指標，
 // 對過去每一天套用同一條規則，看選出的股票隔 1／5／10 日的平均漲跌與勝率。
 // 需要最高／最低價、估值或超過 60 日資料的條件算不出來，回測時略過（畫面會標示）。
-const BT_SKIP = new Set(['k', 'd', 'kd_cross', 'pe', 'pb', 'yield', 'rev_yoy', 'rev_mom', 'margin', 'margin_chg', 'short', 'short_ratio', 'ma60', 'above_ma60', 'from_high_60']);
+const BT_SKIP = new Set(['k', 'd', 'kd_cross', 'pe', 'pb', 'yield', 'rev_yoy', 'rev_mom', 'margin', 'margin_chg', 'short', 'short_ratio', 'ma60', 'above_ma60', 'from_high_60', 'up_streak', 'new_high_20']);
 const BT_HORIZONS = [1, 5, 10];
 
 // 逐日指標序列（與 pipeline/indicators.py 同公式；只有 60 日起算，RSI／MACD 與正式值略有差異）

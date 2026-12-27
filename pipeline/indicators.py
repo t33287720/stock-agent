@@ -43,6 +43,20 @@ def range_position(close: pd.Series, high: pd.Series, low: pd.Series, days: int 
             "from_high": round((last / hi - 1) * 100, 1), "days": int(min(len(close), days))}
 
 
+def _up_streak(close: pd.Series, cap: int = 20) -> int | None:
+    """從最新日往回數連續 close > 前日 close 的天數（上限 cap）；資料不足 cap+1 天回傳 None。"""
+    if len(close) < cap + 1:
+        return None
+    diffs = close.diff().iloc[-cap:].to_numpy()
+    streak = 0
+    for d in diffs[::-1]:
+        if d > 0:
+            streak += 1
+        else:
+            break
+    return streak
+
+
 def _one_stock(s: pd.DataFrame) -> dict:
     close, high, low, vol = s["close"], s["high"], s["low"], s["volume"]
     n = len(s)
@@ -80,6 +94,9 @@ def _one_stock(s: pd.DataFrame) -> dict:
         "macd_hist":    (dif - dea).iloc[-1] if n >= 35 else None,
         "macd_cross":   bool(dif.iloc[-1] > dea.iloc[-1] and dif.iloc[-2] <= dea.iloc[-2]) if n >= 35 else None,
         "from_high_60": (last / high.iloc[-60:].max() - 1) * 100 if n >= 60 else None,
+        "up_streak":    _up_streak(close),
+        # 今日收盤 >= 前 20 日最高價（未做除權息還原）
+        "new_high_20":  bool(last >= high.iloc[-21:-1].max()) if n >= 21 else None,
         "spark":        [round(float(v), 2) for v in close.iloc[-SPARK_DAYS:]],
         # 與 spark 同長度、同日期的成交量（張，取整數），給 App 回測成交量條件用
         "range":        range_position(close, high, low),
