@@ -129,6 +129,8 @@ let rules = loadRules();
 let watchlist = loadWatch();   // 自選股代號陣列
 let holdings = loadHoldings(); // 買進成本 { 代號: {cost, shares} }，欄位皆可留空
 let targets = loadTargets();   // 目標價／停損價 { 代號: {target, stop} }，欄位皆可留空
+let groups = loadGroups();     // 自選分組 { names: [分組名], map: { 代號: 分組名 } }，未指定視為「未分組」
+let activeGroup = '';          // 目前篩選的分組：'' 全部、UNGROUPED 未分組、其餘為分組名
 let notes = loadNotes();       // 個人備註 { 代號: 文字 }，每檔最多 NOTE_MAX 字
 
 function loadRules() {
@@ -136,6 +138,28 @@ function loadRules() {
 }
 function saveRules() {
   try { localStorage.setItem('stock-rules', JSON.stringify(rules)); } catch { /* 無痕模式等情況存不了 */ }
+}
+
+const GROUP_MAX = 8, GROUP_NAME_MAX = 8, UNGROUPED = '\u0000';
+function cleanGroups(raw, validCodes) {
+  const names = [...new Set(Array.isArray(raw?.names) ? raw.names : [])]
+    .filter(n => typeof n === 'string' && n.trim() && n.length <= GROUP_NAME_MAX).slice(0, GROUP_MAX);
+  const map = {};
+  for (const [c, n] of Object.entries(raw?.map && typeof raw.map === 'object' ? raw.map : {})) {
+    if ((!validCodes || validCodes.has(c)) && names.includes(n)) map[c] = n;
+  }
+  return { names, map };
+}
+function loadGroups() {
+  try { return cleanGroups(JSON.parse(localStorage.getItem('stock-watch-groups'))); } catch { return { names: [], map: {} }; }
+}
+function saveGroups() {
+  try { localStorage.setItem('stock-watch-groups', JSON.stringify(groups)); } catch { /* 無痕模式等情況存不了 */ }
+}
+// 目前分組篩選後的自選代號
+function groupedWatch() {
+  if (!activeGroup) return watchlist;
+  return watchlist.filter(c => activeGroup === UNGROUPED ? !groups.map[c] : groups.map[c] === activeGroup);
 }
 
 function loadWatch() {
@@ -270,6 +294,7 @@ function parseBackup(text, validCodes) {
     holdings: cleanHoldings(data.holdings, validCodes),
     targets: cleanTargets(data.targets, validCodes),
     notes: cleanNotes(data.notes, validCodes),
+    groups: cleanGroups(data.groups, validCodes),
   };
 }
 
@@ -713,6 +738,7 @@ function toggleWatch(code) {
   if (i >= 0 && holdings[code]) { delete holdings[code]; saveHoldings(); }
   if (i >= 0 && targets[code]) { delete targets[code]; saveTargets(); }
   if (i >= 0 && notes[code]) { delete notes[code]; saveNotes(); }
+  if (i >= 0 && groups.map[code]) { delete groups.map[code]; saveGroups(); }
   const on = i < 0;
   const name = stockByCode.get(code)?.name ?? code;
   document.querySelectorAll('button.star').forEach(b => {
@@ -835,10 +861,10 @@ const WATCH_SUMMARY_LIMIT = 10;
 let watchSummaryOpen = true, watchSummaryAll = false;
 
 function watchSummary() {
-  const items = watchlist.map(code => stockByCode.get(code)).filter(Boolean)
+  const items = groupedWatch().map(code => stockByCode.get(code)).filter(Boolean)
     .sort((a, b) => (!!targetStatus(b) - !!targetStatus(a)) || (b.change_pct ?? -Infinity) - (a.change_pct ?? -Infinity));
   if (!items.length) return '';   // 沒有自選股（或都已無資料）就不顯示
-  const watched = new Set(watchlist);
+  const watched = new Set(groupedWatch());
   const tags = new Map();
   for (const r of [...PRESETS, ...rules]) {
     for (const s of applyRule(r)) {
@@ -892,9 +918,10 @@ function renderWatch() {
     el.innerHTML = '<p class="muted empty">還沒有自選股。到任何股票列按「☆」就能收藏。</p>';
     return;
   }
-  const rows = watchlist.map(code => {
+  if (activeGroup && activeGroup !== UNGROUPED && !groups.names.includes(activeGroup)) activeGroup = '';
+  const rows = groupedWatch().map(code => {
     const s = stockByCode.get(code);
-    return s ? stockRow(s) + holdingForm(s) : `
+    return s ? stockRow(s) + groupPicker(code) + holdingForm(s) : `
       <li class="stock gone">
         <div class="stock-main">
           <div class="stock-name"><b>${esc(code)}</b> <span class="muted">已無資料</span></div>
@@ -902,7 +929,59 @@ function renderWatch() {
         </div>
       </li>`;
   }).join('');
-  el.innerHTML = portfolioTotal() + `<ol class="list">${rows}</ol>`;
+  el.innerHTML = groupTabs() + portfolioTotal() + (rows ? `<ol class="list">${rows}</ol>` : '<p class="muted empty">這個分組還沒有股票。</p>');
+}
+
+// ── 自選分組 ──────────────────────────────────────────────────────────────────
+function groupTabs() {
+  const tab = (key, label) => `<button type="button" class="ghost${activeGroup === key ? ' active' : ''}" aria-pressed="${activeGroup === key}" onclick="setGroup(this.dataset.g)" data-g="${esc(key)}">${esc(label)}</button>`;
+  const names = groups.names.map(n => tab(n, n)).join('');
+  const manage = `<button type="button" class="ghost" onclick="addGroup()"${groups.names.length >= GROUP_MAX ? ' disabled' : ''}>＋分組</button>`
+    + (groups.names.includes(activeGroup) ? `<button type="button" class="ghost" onclick="renameGroup()">改名</button><button type="button" class="ghost danger" onclick="deleteGroup()">刪除</button>` : '');
+  return `<div class="group-tabs">${tab('', '全部')}${groups.names.length ? tab(UNGROUPED, '未分組') : ''}${names}${manage}</div>`;
+}
+function groupPicker(code) {
+  if (!groups.names.length) return '';
+  const cur = groups.map[code] ?? '';
+  const opts = ['', ...groups.names].map(n => `<option value="${esc(n)}"${n === cur ? ' selected' : ''}>${n ? esc(n) : '未分組'}</option>`).join('');
+  return `<label class="small muted group-pick">分組 <select data-code="${esc(code)}" onchange="setStockGroup(this.dataset.code, this.value)">${opts}</select></label>`;
+}
+function setGroup(g) { activeGroup = g; renderWatch(); renderPicks(); }
+function askGroupName(msg, init = '') {
+  const n = (prompt(msg, init) ?? '').trim().slice(0, GROUP_NAME_MAX);
+  if (!n) return null;
+  if (groups.names.includes(n)) { alert('已有同名的分組。'); return null; }
+  return n;
+}
+function addGroup() {
+  if (groups.names.length >= GROUP_MAX) { alert(`最多 ${GROUP_MAX} 個分組。`); return; }
+  const n = askGroupName(`新分組名稱（最多 ${GROUP_NAME_MAX} 字）：`);
+  if (!n) return;
+  groups.names.push(n);
+  saveGroups();
+  setGroup(n);
+}
+function renameGroup() {
+  const old = activeGroup, n = askGroupName('分組新名稱：', old);
+  if (!n) return;
+  groups.names[groups.names.indexOf(old)] = n;
+  for (const c of Object.keys(groups.map)) if (groups.map[c] === old) groups.map[c] = n;
+  saveGroups();
+  setGroup(n);
+}
+function deleteGroup() {
+  const old = activeGroup;
+  if (!confirm(`刪除分組「${old}」？裡面的股票會回到「未分組」，不會從自選移除。`)) return;
+  groups.names = groups.names.filter(n => n !== old);
+  for (const c of Object.keys(groups.map)) if (groups.map[c] === old) delete groups.map[c];
+  saveGroups();
+  setGroup('');
+}
+function setStockGroup(code, name) {
+  if (name) groups.map[code] = name; else delete groups.map[code];
+  saveGroups();
+  renderWatch();
+  renderPicks();
 }
 
 // 自選頁頂端：有填成本（均價與股數）的持股總損益
@@ -986,7 +1065,7 @@ function exportRules() {
     alert('目前沒有規則或自選股可以匯出。');
     return;
   }
-  const text = JSON.stringify({ rules, watchlist, holdings, targets, notes });
+  const text = JSON.stringify({ rules, watchlist, holdings, targets, notes, groups });
   navigator.clipboard?.writeText(text).then(
     () => alert('規則與自選股已複製，可以貼到記事本保存，或在另一支手機「匯入」。'),
     () => prompt('複製下面這段文字保存：', text));
@@ -1008,6 +1087,9 @@ function importRules() {
   saveWatch();
   for (const [c, v] of Object.entries(incoming.targets)) if (!targets[c]) targets[c] = v;
   for (const [c, v] of Object.entries(incoming.notes)) if (!notes[c]) notes[c] = v;
+  for (const n of incoming.groups.names) if (!groups.names.includes(n) && groups.names.length < GROUP_MAX) groups.names.push(n);
+  for (const [c, n] of Object.entries(incoming.groups.map)) if (!groups.map[c] && groups.names.includes(n)) groups.map[c] = n;
+  saveGroups();
   saveHoldings();
   saveTargets();
   saveNotes();

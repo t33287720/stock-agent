@@ -202,3 +202,7 @@ button.star[aria-pressed="true"] { color: #f59e0b; }
 .detail .peer > div { display: flex; justify-content: space-between; gap: 8px; }
 .peer-good { color: var(--up); }
 .peer-bad { color: var(--down); }
+
+.group-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.group-tabs .ghost.active { font-weight: 700; border-color: currentColor; }
+.group-pick select { margin-left: 4px; }
