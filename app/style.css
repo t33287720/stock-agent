@@ -206,3 +206,8 @@ button.star[aria-pressed="true"] { color: #f59e0b; }
 .group-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .group-tabs .ghost.active { font-weight: 700; border-color: currentColor; }
 .group-pick select { margin-left: 4px; }
+
+.sig-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.sig { padding: 0 6px; border-radius: 8px; font-size: 11px; line-height: 18px; border: 1px solid currentColor; }
+.sig.up { color: #dc2626; }
+.sig.down { color: #16a34a; }

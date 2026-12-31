@@ -83,3 +83,31 @@ console.log('ok');
     )
     out = subprocess.run([node, "-e", js], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
+
+
+def test_signal_list():
+    """自選訊號徽章：四種訊號與資料不足時不顯示（需要 node，沒有就略過）。"""
+    import shutil
+    import subprocess
+    import pytest
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("no node")
+    src = (APP / "app.js").read_text(encoding="utf-8")
+    start = src.index("function signalList")
+    end = src.index("function signalBadges")
+    js = (
+        src[start:end]
+        + """
+const n=s=>signalList(s).map(x=>x[0]).join();
+if(n({kd_cross:true,macd_cross:true,vol_ratio:2.5})!=='KD 金叉,MACD 金叉,爆量')throw new Error('a');
+if(n({vol_ratio:1.9})!=='')throw new Error('b');
+if(n({ma20:10,spark:[11,9.5]})!=='跌破月線')throw new Error('c');
+if(n({ma20:10,spark:[9,9.5]})!=='')throw new Error('d');
+if(n({spark:[11,9.5]})!==''||n({ma20:10,spark:[9]})!=='')throw new Error('e');
+console.log('ok');
+"""
+    )
+    out = subprocess.run([node, "-e", js], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr

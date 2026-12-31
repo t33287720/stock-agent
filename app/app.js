@@ -452,8 +452,24 @@ function starButton(s) {
     aria-label="${on ? '從自選移除' : '加入自選'} ${esc(s.name)}">${on ? '★' : '☆'}</button>`;
 }
 
+// 自選股今日訊號徽章：只用管線已算好的欄位；無法判斷的就不顯示
+function signalList(s) {
+  const out = [];
+  if (s.kd_cross) out.push(['KD 金叉', 'up']);
+  if (s.macd_cross) out.push(['MACD 金叉', 'up']);
+  if (typeof s.vol_ratio === 'number' && s.vol_ratio >= 2) out.push(['爆量', 'up']);
+  const sp = s.spark;
+  if (Array.isArray(sp) && sp.length >= 2 && typeof s.ma20 === 'number'
+    && sp[sp.length - 2] >= s.ma20 && sp[sp.length - 1] < s.ma20) out.push(['跌破月線', 'down']);
+  return out;
+}
+function signalBadges(s) {
+  const l = signalList(s);
+  return l.length ? `<div class="sig-row">${l.map(([t, c]) => `<span class="sig ${c}">${t}</span>`).join('')}</div>` : '';
+}
+
 function stockRow(s, highlightField, isNew = false) {
-  const extra = highlightField && !['change_pct', 'close'].includes(highlightField)
+  const extra = highlightField && !['change_pct', 'close', 'signals'].includes(highlightField)
     ? `<span class="highlight">${esc(FIELDS[highlightField].label)} ${fmt(highlightField, s[highlightField])}</span>` : '';
   return `
     <li class="stock" data-code="${esc(s.code)}" tabindex="0" aria-expanded="false">
@@ -466,6 +482,7 @@ function stockRow(s, highlightField, isNew = false) {
         </div>
       </div>
       ${extra}
+      ${highlightField === 'signals' ? signalBadges(s) : ''}
     </li>`;
 }
 
@@ -919,9 +936,16 @@ function renderWatch() {
     return;
   }
   if (activeGroup && activeGroup !== UNGROUPED && !groups.names.includes(activeGroup)) activeGroup = '';
-  const rows = groupedWatch().map(code => {
+  const sigCount = groupedWatch().filter(c => { const x = stockByCode.get(c); return x && signalList(x).length; }).length;
+  if (!sigCount) watchSignalOnly = false;
+  const sigBar = sigCount ? `<button type="button" class="ghost${watchSignalOnly ? ' active' : ''}" aria-pressed="${watchSignalOnly}" onclick="toggleSignalOnly()">今日 ${sigCount} 檔有訊號${watchSignalOnly ? '（只看有訊號・點此看全部）' : '（點此只看有訊號）'}</button>` : '';
+  const rows = groupedWatch().filter(code => {
+    if (!watchSignalOnly) return true;
+    const x = stockByCode.get(code);
+    return x && signalList(x).length;
+  }).map(code => {
     const s = stockByCode.get(code);
-    return s ? stockRow(s) + groupPicker(code) + holdingForm(s) : `
+    return s ? stockRow(s, 'signals') + groupPicker(code) + holdingForm(s) : `
       <li class="stock gone">
         <div class="stock-main">
           <div class="stock-name"><b>${esc(code)}</b> <span class="muted">已無資料</span></div>
@@ -929,8 +953,11 @@ function renderWatch() {
         </div>
       </li>`;
   }).join('');
-  el.innerHTML = groupTabs() + portfolioTotal() + (rows ? `<ol class="list">${rows}</ol>` : '<p class="muted empty">這個分組還沒有股票。</p>');
+  el.innerHTML = groupTabs() + sigBar + portfolioTotal() + (rows ? `<ol class="list">${rows}</ol>` : '<p class="muted empty">這個分組還沒有股票。</p>');
 }
+
+let watchSignalOnly = false;
+function toggleSignalOnly() { watchSignalOnly = !watchSignalOnly; renderWatch(); }
 
 // ── 自選分組 ──────────────────────────────────────────────────────────────────
 function groupTabs() {
