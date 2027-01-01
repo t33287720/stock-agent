@@ -197,3 +197,17 @@ button.star[aria-pressed="true"] { color: #f59e0b; }
 .note-line { margin-top: 2px; word-break: break-all; }
 .note-field { flex: 1 1 100%; }
 .note-field input { width: calc(100% - 3.5em); }
+
+.detail .peer { grid-column: 1 / -1; display: grid; gap: 2px; margin: 4px 0; }
+.detail .peer > div { display: flex; justify-content: space-between; gap: 8px; }
+.peer-good { color: var(--up); }
+.peer-bad { color: var(--down); }
+
+.group-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.group-tabs .ghost.active { font-weight: 700; border-color: currentColor; }
+.group-pick select { margin-left: 4px; }
+
+.sig-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.sig { padding: 0 6px; border-radius: 8px; font-size: 11px; line-height: 18px; border: 1px solid currentColor; }
+.sig.up { color: #dc2626; }
+.sig.down { color: #16a34a; }

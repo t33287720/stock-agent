@@ -29,6 +29,8 @@ const FIELDS = {
   ma5:          { label: '5 日均線',        unit: '元' },
   ma20:         { label: '20 日均線（月線）', unit: '元' },
   ma60:         { label: '60 日均線（季線）', unit: '元' },
+  up_streak:    { label: '連續收紅天數',    unit: '天' },   // 上限 20
+  new_high_20:  { label: '收盤創 20 日新高', bool: true },
   above_ma20:   { label: '站上月線',        bool: true },
   above_ma60:   { label: '站上季線',        bool: true },
   kd_cross:     { label: '今日 KD 黃金交叉', bool: true },
@@ -81,6 +83,16 @@ const PRESETS = [
     sort: { field: 'ret_20d', dir: 'desc' }, limit: 10,
   },
   {
+    name: '突破創高',
+    desc: '收盤創 20 日新高、量比 ≥ 1.5，依連續收紅天數排序（屬追高型策略，未還原除權息，請留意回檔風險）',
+    conditions: [
+      { field: 'new_high_20', op: 'is', value: true },
+      { field: 'vol_ratio', op: '>=', value: 1.5 },
+      { field: 'avg_lots_20', op: '>=', value: 1000 },
+    ],
+    sort: { field: 'up_streak', dir: 'desc' }, limit: 10,
+  },
+  {
     name: '營收強勢',
     desc: '最新月營收年增 > 20%、月增 > 0，且成交量不弱（月營收每月 10 日前後更新）',
     conditions: [
@@ -117,6 +129,8 @@ let rules = loadRules();
 let watchlist = loadWatch();   // 自選股代號陣列
 let holdings = loadHoldings(); // 買進成本 { 代號: {cost, shares} }，欄位皆可留空
 let targets = loadTargets();   // 目標價／停損價 { 代號: {target, stop} }，欄位皆可留空
+let groups = loadGroups();     // 自選分組 { names: [分組名], map: { 代號: 分組名 } }，未指定視為「未分組」
+let activeGroup = '';          // 目前篩選的分組：'' 全部、UNGROUPED 未分組、其餘為分組名
 let notes = loadNotes();       // 個人備註 { 代號: 文字 }，每檔最多 NOTE_MAX 字
 
 function loadRules() {
@@ -124,6 +138,28 @@ function loadRules() {
 }
 function saveRules() {
   try { localStorage.setItem('stock-rules', JSON.stringify(rules)); } catch { /* 無痕模式等情況存不了 */ }
+}
+
+const GROUP_MAX = 8, GROUP_NAME_MAX = 8, UNGROUPED = '\u0000';
+function cleanGroups(raw, validCodes) {
+  const names = [...new Set(Array.isArray(raw?.names) ? raw.names : [])]
+    .filter(n => typeof n === 'string' && n.trim() && n.length <= GROUP_NAME_MAX).slice(0, GROUP_MAX);
+  const map = {};
+  for (const [c, n] of Object.entries(raw?.map && typeof raw.map === 'object' ? raw.map : {})) {
+    if ((!validCodes || validCodes.has(c)) && names.includes(n)) map[c] = n;
+  }
+  return { names, map };
+}
+function loadGroups() {
+  try { return cleanGroups(JSON.parse(localStorage.getItem('stock-watch-groups'))); } catch { return { names: [], map: {} }; }
+}
+function saveGroups() {
+  try { localStorage.setItem('stock-watch-groups', JSON.stringify(groups)); } catch { /* 無痕模式等情況存不了 */ }
+}
+// 目前分組篩選後的自選代號
+function groupedWatch() {
+  if (!activeGroup) return watchlist;
+  return watchlist.filter(c => activeGroup === UNGROUPED ? !groups.map[c] : groups.map[c] === activeGroup);
 }
 
 function loadWatch() {
@@ -258,6 +294,7 @@ function parseBackup(text, validCodes) {
     holdings: cleanHoldings(data.holdings, validCodes),
     targets: cleanTargets(data.targets, validCodes),
     notes: cleanNotes(data.notes, validCodes),
+    groups: cleanGroups(data.groups, validCodes),
   };
 }
 
@@ -283,7 +320,7 @@ function applyRule(rule) {
 // 只用 JSON 裡每支股票近 60 日的收盤（spark）與成交量（vols）重算各天指標，
 // 對過去每一天套用同一條規則，看選出的股票隔 1／5／10 日的平均漲跌與勝率。
 // 需要最高／最低價、估值或超過 60 日資料的條件算不出來，回測時略過（畫面會標示）。
-const BT_SKIP = new Set(['k', 'd', 'kd_cross', 'pe', 'pb', 'yield', 'rev_yoy', 'rev_mom', 'margin', 'margin_chg', 'short', 'short_ratio', 'ma60', 'above_ma60', 'from_high_60']);
+const BT_SKIP = new Set(['k', 'd', 'kd_cross', 'pe', 'pb', 'yield', 'rev_yoy', 'rev_mom', 'margin', 'margin_chg', 'short', 'short_ratio', 'ma60', 'above_ma60', 'from_high_60', 'up_streak', 'new_high_20']);
 const BT_HORIZONS = [1, 5, 10];
 
 // 逐日指標序列（與 pipeline/indicators.py 同公式；只有 60 日起算，RSI／MACD 與正式值略有差異）
@@ -390,6 +427,48 @@ function toggleBacktest(src, i, btn) {
   btn.setAttribute('aria-expanded', 'true');
 }
 
+// ── 規則戰績榜 ────────────────────────────────────────────────────────────────
+// 對所有內建推薦規則各回測一次並排成表；展開時才計算（分批讓出主執行緒），同一份資料只算一次。
+let lbRows = null, lbStocks = null, lbSort = 5, lbOpen = false, lbBusy = false;
+
+async function computeLeaderboard() {
+  if (lbRows && lbStocks === stocks) return;
+  lbBusy = true; renderPicks();
+  const rows = [];
+  for (const p of PRESETS) {
+    await new Promise(r => setTimeout(r, 0));
+    const res = backtestRule(p);
+    const stat = h => res.error || !res.stat[h].n ? null
+      : { avg: res.stat[h].sum / res.stat[h].n, win: res.stat[h].win / res.stat[h].n * 100 };
+    rows.push({ name: p.name, error: !!res.error, n: res.error ? 0 : res.stat[5].n, s: { 1: stat(1), 5: stat(5), 10: stat(10) } });
+  }
+  lbRows = rows; lbStocks = stocks; lbBusy = false;
+  renderPicks();
+}
+
+function toggleLeaderboard(open) {
+  lbOpen = open;
+  if (open) computeLeaderboard();
+}
+
+function setLbSort(h) { lbSort = h; renderPicks(); }
+
+function leaderboardCard() {
+  let body;
+  if (lbBusy || !lbRows) body = '<p class="muted small">計算中…</p>';
+  else {
+    const key = r => r.s[lbSort] ? r.s[lbSort].avg : -Infinity;
+    const rows = [...lbRows].sort((a, b) => key(b) - key(a));
+    const pct = v => `<span class="${trendClass(v)}">${v > 0 ? '+' : ''}${v.toFixed(2)}%</span>`;
+    const th = h => `<th scope="col"><button class="ghost" onclick="setLbSort(${h})" aria-pressed="${lbSort === h}">隔 ${h} 日${lbSort === h ? ' ▼' : ''}</button></th>`;
+    body = `<table class="bt-table"><thead><tr><th scope="col">規則</th><th scope="col">樣本</th>${[1, 5, 10].map(th).join('')}</tr></thead><tbody>${rows.map(r => r.error
+      ? `<tr><th scope="row">${esc(r.name)}</th><td colspan="4" class="muted">無法回測</td></tr>`
+      : `<tr><th scope="row">${esc(r.name)}</th><td>${r.n}</td>${[1, 5, 10].map(h => `<td>${r.s[h] ? `${pct(r.s[h].avg)}<br><span class="muted small">勝率 ${r.s[h].win.toFixed(0)}%</span>` : '—'}</td>`).join('')}</tr>`).join('')}</tbody></table>
+      <p class="muted small">⚠️ 僅用近 60 日資料回測、樣本少，排名易受短期行情影響；過去績效不代表未來。</p>`;
+  }
+  return `<details class="card" ${lbOpen ? 'open' : ''} ontoggle="if (this.open !== lbOpen) toggleLeaderboard(this.open)"><summary><h2>規則戰績榜</h2></summary>${body}</details>`;
+}
+
 function describeCondition(c) {
   const f = FIELDS[c.field];
   if (f.bool) return c.value ? f.label : `未${f.label}`;
@@ -415,8 +494,24 @@ function starButton(s) {
     aria-label="${on ? '從自選移除' : '加入自選'} ${esc(s.name)}">${on ? '★' : '☆'}</button>`;
 }
 
+// 自選股今日訊號徽章：只用管線已算好的欄位；無法判斷的就不顯示
+function signalList(s) {
+  const out = [];
+  if (s.kd_cross) out.push(['KD 金叉', 'up']);
+  if (s.macd_cross) out.push(['MACD 金叉', 'up']);
+  if (typeof s.vol_ratio === 'number' && s.vol_ratio >= 2) out.push(['爆量', 'up']);
+  const sp = s.spark;
+  if (Array.isArray(sp) && sp.length >= 2 && typeof s.ma20 === 'number'
+    && sp[sp.length - 2] >= s.ma20 && sp[sp.length - 1] < s.ma20) out.push(['跌破月線', 'down']);
+  return out;
+}
+function signalBadges(s) {
+  const l = signalList(s);
+  return l.length ? `<div class="sig-row">${l.map(([t, c]) => `<span class="sig ${c}">${t}</span>`).join('')}</div>` : '';
+}
+
 function stockRow(s, highlightField, isNew = false) {
-  const extra = highlightField && !['change_pct', 'close'].includes(highlightField)
+  const extra = highlightField && !['change_pct', 'close', 'signals'].includes(highlightField)
     ? `<span class="highlight">${esc(FIELDS[highlightField].label)} ${fmt(highlightField, s[highlightField])}</span>` : '';
   return `
     <li class="stock" data-code="${esc(s.code)}" tabindex="0" aria-expanded="false">
@@ -429,6 +524,7 @@ function stockRow(s, highlightField, isNew = false) {
         </div>
       </div>
       ${extra}
+      ${highlightField === 'signals' ? signalBadges(s) : ''}
     </li>`;
 }
 
@@ -519,6 +615,53 @@ function rangeBar(r) {
     <span class="muted spark-legend">近 ${r.days} 日高低區間 · ${text}</span></div>`;
 }
 
+// ── 同業比較（純前端計算；同產業不足 PEER_MIN 檔或「其他」類不顯示）──────────────
+const PEER_MIN = 5;
+const PEER_FIELDS = [
+  { f: 'pe', better: 'low', positiveOnly: true },
+  { f: 'yield', better: 'high', positiveOnly: false },
+  { f: 'ret_20d', better: 'high', positiveOnly: false },
+];
+function medianOf(sorted) {
+  const n = sorted.length, m = n >> 1;
+  return n % 2 ? sorted[m] : (sorted[m - 1] + sorted[m]) / 2;
+}
+// 回傳 Map<產業, { 欄位: 由小到大的有效數值陣列 }>
+function buildPeerStats(list) {
+  const out = new Map();
+  for (const s of list) {
+    if (!s.industry || s.industry === '其他') continue;
+    let o = out.get(s.industry);
+    if (!o) out.set(s.industry, o = Object.fromEntries(PEER_FIELDS.map(p => [p.f, []])));
+    for (const p of PEER_FIELDS) {
+      const v = s[p.f];
+      if (typeof v === 'number' && Number.isFinite(v) && (!p.positiveOnly || v > 0)) o[p.f].push(v);
+    }
+  }
+  for (const o of out.values()) for (const k in o) o[k].sort((a, b) => a - b);
+  return out;
+}
+// 回傳 { median, n, pct }：pct 為「較好」的前 N%（1～100，越小越好）；資料不足回傳 null
+function peerRank(sortedVals, v, better, positiveOnly) {
+  if (!sortedVals || sortedVals.length < PEER_MIN || typeof v !== 'number' || !Number.isFinite(v) || (positiveOnly && v <= 0)) return null;
+  const n = sortedVals.length;
+  const ahead = sortedVals.filter(x => better === 'low' ? x < v : x > v).length;
+  return { median: medianOf(sortedVals), n, pct: Math.max(1, Math.ceil((ahead + 1) / n * 100)) };
+}
+let peerStats = null;
+function peerSection(s) {
+  peerStats ??= buildPeerStats(stocks);
+  const o = peerStats.get(s.industry);
+  if (!o) return '';
+  const rows = PEER_FIELDS.map(p => {
+    const r = peerRank(o[p.f], s[p.f], p.better, p.positiveOnly);
+    if (!r) return '';
+    const cls = r.pct <= 25 ? 'peer-good' : r.pct > 75 ? 'peer-bad' : '';
+    return `<div><span class="muted">${esc(FIELDS[p.f].label)} ${fmt(p.f, s[p.f])}</span><span>同業中位 ${fmt(p.f, +r.median.toFixed(2))} · <b class="${cls}">前 ${r.pct}%</b></span></div>`;
+  }).join('');
+  return rows ? `<div class="peer"><span class="muted spark-legend">同產業「${esc(s.industry)}」比較（${o.pe.length >= PEER_MIN ? o.pe.length : o.yield.length} 檔參考 · 前 N% 為較好）</span>${rows}</div>` : '';
+}
+
 function stockDetail(s) {
   const cells = Object.keys(FIELDS).map(f => {
     const month = (f === 'rev_yoy' || f === 'rev_mom') && s.rev_month && s[f] != null ? `（${esc(s.rev_month)}）` : '';
@@ -530,7 +673,7 @@ function stockDetail(s) {
   const ratio = typeof s.vol_ratio === 'number'
     ? `量比 <b class="${s.vol_ratio > 1.5 ? 'vol-hot' : ''}">${s.vol_ratio.toFixed(2)}</b> 倍` : '量比 —';
   const vlegend = vchart ? `<span class="muted spark-legend">近 20 日成交量（張）· 最右為今日 · ${ratio}</span>` : '';
-  return `<div class="detail">${chart}${legend}${vchart}${vlegend}${rangeBar(s.range)}${cells}${instTable(s.code)}${notes[s.code] ? `<div class="small note-line">📝 ${esc(notes[s.code])}</div>` : ''}
+  return `<div class="detail">${chart}${legend}${vchart}${vlegend}${rangeBar(s.range)}${peerSection(s)}${cells}${instTable(s.code)}${notes[s.code] ? `<div class="small note-line">📝 ${esc(notes[s.code])}</div>` : ''}
     <button type="button" class="ghost cmp-btn" data-code="${esc(s.code)}" aria-pressed="${compareList.includes(s.code)}">${compareList.includes(s.code) ? '移出比較' : '加入比較'}</button>
     <a href="https://tw.stock.yahoo.com/quote/${encodeURIComponent(s.code)}" target="_blank" rel="noopener">在 Yahoo 股市看走勢圖 ↗</a></div>`;
 }
@@ -654,6 +797,7 @@ function toggleWatch(code) {
   if (i >= 0 && holdings[code]) { delete holdings[code]; saveHoldings(); }
   if (i >= 0 && targets[code]) { delete targets[code]; saveTargets(); }
   if (i >= 0 && notes[code]) { delete notes[code]; saveNotes(); }
+  if (i >= 0 && groups.map[code]) { delete groups.map[code]; saveGroups(); }
   const on = i < 0;
   const name = stockByCode.get(code)?.name ?? code;
   document.querySelectorAll('button.star').forEach(b => {
@@ -776,10 +920,10 @@ const WATCH_SUMMARY_LIMIT = 10;
 let watchSummaryOpen = true, watchSummaryAll = false;
 
 function watchSummary() {
-  const items = watchlist.map(code => stockByCode.get(code)).filter(Boolean)
+  const items = groupedWatch().map(code => stockByCode.get(code)).filter(Boolean)
     .sort((a, b) => (!!targetStatus(b) - !!targetStatus(a)) || (b.change_pct ?? -Infinity) - (a.change_pct ?? -Infinity));
   if (!items.length) return '';   // 沒有自選股（或都已無資料）就不顯示
-  const watched = new Set(watchlist);
+  const watched = new Set(groupedWatch());
   const tags = new Map();
   for (const r of [...PRESETS, ...rules]) {
     for (const s of applyRule(r)) {
@@ -813,7 +957,7 @@ function toggleWatchSummaryAll() {
 }
 
 function renderPicks() {
-  document.getElementById('tab-picks').innerHTML = watchSummary() + marketCard(market) + industryCard() + industryPicker() + alertToggle() + PRESETS.map((p, i) =>
+  document.getElementById('tab-picks').innerHTML = watchSummary() + marketCard(market) + industryCard() + industryPicker() + alertToggle() + leaderboardCard() + PRESETS.map((p, i) =>
     ruleCard(p, { actions: `<div class="actions"><button class="ghost" onclick="toggleBacktest('p', ${i}, this)" aria-expanded="false" aria-label="回測規則 ${esc(p.name)}">回測</button><button class="ghost" onclick="copyPreset(${i})">複製成我的規則</button></div>` })).join('');
 }
 
@@ -833,9 +977,17 @@ function renderWatch() {
     el.innerHTML = '<p class="muted empty">還沒有自選股。到任何股票列按「☆」就能收藏。</p>';
     return;
   }
-  const rows = watchlist.map(code => {
+  if (activeGroup && activeGroup !== UNGROUPED && !groups.names.includes(activeGroup)) activeGroup = '';
+  const sigCount = groupedWatch().filter(c => { const x = stockByCode.get(c); return x && signalList(x).length; }).length;
+  if (!sigCount) watchSignalOnly = false;
+  const sigBar = sigCount ? `<button type="button" class="ghost${watchSignalOnly ? ' active' : ''}" aria-pressed="${watchSignalOnly}" onclick="toggleSignalOnly()">今日 ${sigCount} 檔有訊號${watchSignalOnly ? '（只看有訊號・點此看全部）' : '（點此只看有訊號）'}</button>` : '';
+  const rows = groupedWatch().filter(code => {
+    if (!watchSignalOnly) return true;
+    const x = stockByCode.get(code);
+    return x && signalList(x).length;
+  }).map(code => {
     const s = stockByCode.get(code);
-    return s ? stockRow(s) + holdingForm(s) : `
+    return s ? stockRow(s, 'signals') + groupPicker(code) + holdingForm(s) : `
       <li class="stock gone">
         <div class="stock-main">
           <div class="stock-name"><b>${esc(code)}</b> <span class="muted">已無資料</span></div>
@@ -843,7 +995,62 @@ function renderWatch() {
         </div>
       </li>`;
   }).join('');
-  el.innerHTML = portfolioTotal() + `<ol class="list">${rows}</ol>`;
+  el.innerHTML = groupTabs() + sigBar + portfolioTotal() + (rows ? `<ol class="list">${rows}</ol>` : '<p class="muted empty">這個分組還沒有股票。</p>');
+}
+
+let watchSignalOnly = false;
+function toggleSignalOnly() { watchSignalOnly = !watchSignalOnly; renderWatch(); }
+
+// ── 自選分組 ──────────────────────────────────────────────────────────────────
+function groupTabs() {
+  const tab = (key, label) => `<button type="button" class="ghost${activeGroup === key ? ' active' : ''}" aria-pressed="${activeGroup === key}" onclick="setGroup(this.dataset.g)" data-g="${esc(key)}">${esc(label)}</button>`;
+  const names = groups.names.map(n => tab(n, n)).join('');
+  const manage = `<button type="button" class="ghost" onclick="addGroup()"${groups.names.length >= GROUP_MAX ? ' disabled' : ''}>＋分組</button>`
+    + (groups.names.includes(activeGroup) ? `<button type="button" class="ghost" onclick="renameGroup()">改名</button><button type="button" class="ghost danger" onclick="deleteGroup()">刪除</button>` : '');
+  return `<div class="group-tabs">${tab('', '全部')}${groups.names.length ? tab(UNGROUPED, '未分組') : ''}${names}${manage}</div>`;
+}
+function groupPicker(code) {
+  if (!groups.names.length) return '';
+  const cur = groups.map[code] ?? '';
+  const opts = ['', ...groups.names].map(n => `<option value="${esc(n)}"${n === cur ? ' selected' : ''}>${n ? esc(n) : '未分組'}</option>`).join('');
+  return `<label class="small muted group-pick">分組 <select data-code="${esc(code)}" onchange="setStockGroup(this.dataset.code, this.value)">${opts}</select></label>`;
+}
+function setGroup(g) { activeGroup = g; renderWatch(); renderPicks(); }
+function askGroupName(msg, init = '') {
+  const n = (prompt(msg, init) ?? '').trim().slice(0, GROUP_NAME_MAX);
+  if (!n) return null;
+  if (groups.names.includes(n)) { alert('已有同名的分組。'); return null; }
+  return n;
+}
+function addGroup() {
+  if (groups.names.length >= GROUP_MAX) { alert(`最多 ${GROUP_MAX} 個分組。`); return; }
+  const n = askGroupName(`新分組名稱（最多 ${GROUP_NAME_MAX} 字）：`);
+  if (!n) return;
+  groups.names.push(n);
+  saveGroups();
+  setGroup(n);
+}
+function renameGroup() {
+  const old = activeGroup, n = askGroupName('分組新名稱：', old);
+  if (!n) return;
+  groups.names[groups.names.indexOf(old)] = n;
+  for (const c of Object.keys(groups.map)) if (groups.map[c] === old) groups.map[c] = n;
+  saveGroups();
+  setGroup(n);
+}
+function deleteGroup() {
+  const old = activeGroup;
+  if (!confirm(`刪除分組「${old}」？裡面的股票會回到「未分組」，不會從自選移除。`)) return;
+  groups.names = groups.names.filter(n => n !== old);
+  for (const c of Object.keys(groups.map)) if (groups.map[c] === old) delete groups.map[c];
+  saveGroups();
+  setGroup('');
+}
+function setStockGroup(code, name) {
+  if (name) groups.map[code] = name; else delete groups.map[code];
+  saveGroups();
+  renderWatch();
+  renderPicks();
 }
 
 // 自選頁頂端：有填成本（均價與股數）的持股總損益
@@ -927,7 +1134,7 @@ function exportRules() {
     alert('目前沒有規則或自選股可以匯出。');
     return;
   }
-  const text = JSON.stringify({ rules, watchlist, holdings, targets, notes });
+  const text = JSON.stringify({ rules, watchlist, holdings, targets, notes, groups });
   navigator.clipboard?.writeText(text).then(
     () => alert('規則與自選股已複製，可以貼到記事本保存，或在另一支手機「匯入」。'),
     () => prompt('複製下面這段文字保存：', text));
@@ -949,6 +1156,9 @@ function importRules() {
   saveWatch();
   for (const [c, v] of Object.entries(incoming.targets)) if (!targets[c]) targets[c] = v;
   for (const [c, v] of Object.entries(incoming.notes)) if (!notes[c]) notes[c] = v;
+  for (const n of incoming.groups.names) if (!groups.names.includes(n) && groups.names.length < GROUP_MAX) groups.names.push(n);
+  for (const [c, n] of Object.entries(incoming.groups.map)) if (!groups.map[c] && groups.names.includes(n)) groups.map[c] = n;
+  saveGroups();
   saveHoldings();
   saveTargets();
   saveNotes();
@@ -1160,6 +1370,7 @@ async function init() {
     instDates = data.inst_dates ?? [];
     stocks = data.rows.map(r => Object.fromEntries(data.columns.map((c, i) => [c, r[i]])));
     stockByCode = new Map(stocks.map(s => [s.code, s]));
+    peerStats = null;
     document.getElementById('data-date').textContent =
       `${offline ? `離線資料（${data.date}）` : `${data.date} 收盤資料`} · ${stocks.length} 支${data.has_valuation ? '' : ' · 本益比等估值尚未公布'}`;
   } catch {

@@ -234,3 +234,19 @@ def test_add_margin_computes_ratio_and_handles_zero_margin():
                                   "1101": {"margin": 0, "margin_chg": 0, "short": 5}})
     assert out.loc[0, "short_ratio"] == 5.0 and out.loc[0, "margin_chg"] == 200
     assert pd.isna(out.loc[1, "short_ratio"]) and pd.isna(out.loc[2, "margin"])
+
+
+def test_up_streak_and_new_high_20():
+    def one(closes):
+        n = len(closes)
+        df = pd.DataFrame({"code": "2330", "name": "2330", "market": "上市",
+                           "date": pd.bdate_range("2026-01-01", periods=n).strftime("%Y-%m-%d"), "open": closes, "high": closes, "low": closes, "close": closes, "volume": [1000] * n})
+        return indicators.latest_indicators(df).iloc[0]
+    up = one([float(i) for i in range(1, 31)])       # 一路收紅：連漲 20（上限）、創新高
+    assert up["up_streak"] == 20 and up["new_high_20"]
+    broken = one([float(i) for i in range(1, 29)] + [20.0, 21.0])   # 前日下跌後僅連漲 1 天，未創新高
+    assert broken["up_streak"] == 1 and not broken["new_high_20"]
+    equal = one([5.0] * 25)                           # 剛好等於前高算創新高，但沒有收紅
+    assert equal["up_streak"] == 0 and equal["new_high_20"]
+    short = one([1.0, 2.0, 3.0])                      # 資料不足
+    assert pd.isna(short["up_streak"]) and pd.isna(short["new_high_20"])
