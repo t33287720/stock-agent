@@ -427,6 +427,48 @@ function toggleBacktest(src, i, btn) {
   btn.setAttribute('aria-expanded', 'true');
 }
 
+// ── 規則戰績榜 ────────────────────────────────────────────────────────────────
+// 對所有內建推薦規則各回測一次並排成表；展開時才計算（分批讓出主執行緒），同一份資料只算一次。
+let lbRows = null, lbStocks = null, lbSort = 5, lbOpen = false, lbBusy = false;
+
+async function computeLeaderboard() {
+  if (lbRows && lbStocks === stocks) return;
+  lbBusy = true; renderPicks();
+  const rows = [];
+  for (const p of PRESETS) {
+    await new Promise(r => setTimeout(r, 0));
+    const res = backtestRule(p);
+    const stat = h => res.error || !res.stat[h].n ? null
+      : { avg: res.stat[h].sum / res.stat[h].n, win: res.stat[h].win / res.stat[h].n * 100 };
+    rows.push({ name: p.name, error: !!res.error, n: res.error ? 0 : res.stat[5].n, s: { 1: stat(1), 5: stat(5), 10: stat(10) } });
+  }
+  lbRows = rows; lbStocks = stocks; lbBusy = false;
+  renderPicks();
+}
+
+function toggleLeaderboard(open) {
+  lbOpen = open;
+  if (open) computeLeaderboard();
+}
+
+function setLbSort(h) { lbSort = h; renderPicks(); }
+
+function leaderboardCard() {
+  let body;
+  if (lbBusy || !lbRows) body = '<p class="muted small">計算中…</p>';
+  else {
+    const key = r => r.s[lbSort] ? r.s[lbSort].avg : -Infinity;
+    const rows = [...lbRows].sort((a, b) => key(b) - key(a));
+    const pct = v => `<span class="${trendClass(v)}">${v > 0 ? '+' : ''}${v.toFixed(2)}%</span>`;
+    const th = h => `<th scope="col"><button class="ghost" onclick="setLbSort(${h})" aria-pressed="${lbSort === h}">隔 ${h} 日${lbSort === h ? ' ▼' : ''}</button></th>`;
+    body = `<table class="bt-table"><thead><tr><th scope="col">規則</th><th scope="col">樣本</th>${[1, 5, 10].map(th).join('')}</tr></thead><tbody>${rows.map(r => r.error
+      ? `<tr><th scope="row">${esc(r.name)}</th><td colspan="4" class="muted">無法回測</td></tr>`
+      : `<tr><th scope="row">${esc(r.name)}</th><td>${r.n}</td>${[1, 5, 10].map(h => `<td>${r.s[h] ? `${pct(r.s[h].avg)}<br><span class="muted small">勝率 ${r.s[h].win.toFixed(0)}%</span>` : '—'}</td>`).join('')}</tr>`).join('')}</tbody></table>
+      <p class="muted small">⚠️ 僅用近 60 日資料回測、樣本少，排名易受短期行情影響；過去績效不代表未來。</p>`;
+  }
+  return `<details class="card" ${lbOpen ? 'open' : ''} ontoggle="if (this.open !== lbOpen) toggleLeaderboard(this.open)"><summary><h2>規則戰績榜</h2></summary>${body}</details>`;
+}
+
 function describeCondition(c) {
   const f = FIELDS[c.field];
   if (f.bool) return c.value ? f.label : `未${f.label}`;
@@ -915,7 +957,7 @@ function toggleWatchSummaryAll() {
 }
 
 function renderPicks() {
-  document.getElementById('tab-picks').innerHTML = watchSummary() + marketCard(market) + industryCard() + industryPicker() + alertToggle() + PRESETS.map((p, i) =>
+  document.getElementById('tab-picks').innerHTML = watchSummary() + marketCard(market) + industryCard() + industryPicker() + alertToggle() + leaderboardCard() + PRESETS.map((p, i) =>
     ruleCard(p, { actions: `<div class="actions"><button class="ghost" onclick="toggleBacktest('p', ${i}, this)" aria-expanded="false" aria-label="回測規則 ${esc(p.name)}">回測</button><button class="ghost" onclick="copyPreset(${i})">複製成我的規則</button></div>` })).join('');
 }
 
